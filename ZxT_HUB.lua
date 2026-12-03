@@ -1,4 +1,4 @@
--- Zaibeocuto x Traianimeirl HUB | Unified Build v5.46 (Fix Dragon Portal Bounce + Team Register + Exit Rubberband Guard)
+-- Zaibeocuto x Traianimeirl HUB | Unified Build v5.48 (Instant Portal TP on Raid Win + Anti-Underground Safety Floor)
 local function _vn(s)
 	return (string.gsub(s, "~(%x%x)", function(h)
 		return string.char(tonumber(h, 16))
@@ -2222,7 +2222,7 @@ function QuestManager.Step(player, root, autoAbandonOutdated, nav)
 end
 
 -- ============================================================================
--- MODULE 7: RaidController (v5.46 - Dragon Portal Stand Fix + Portal Nudge + 0.85s Exit Confirm + 10x Retry)
+-- MODULE 7: RaidController (v5.48 - Instant Win Portal TP + Anti-Underground Safety Floor + Dragon Stand)
 -- ============================================================================
 local DEFAULT_RAID_PORTAL_CFRAME = CFrame.new(10964, 133, 1257)
 local RAID_DIFFICULTIES = { "Easy", "Normal", "Hard" }
@@ -2239,7 +2239,7 @@ local RaidController = {
 		ArenaRadius = 2500,
 		ArenaMinY = 2500,
 		LobbyArrivalDist = 8,
-		PostRaidTpDelay = 1.25,
+		PostRaidTpDelay = 0,
 		HopInterval = 0.25,
 	},
 	State = {
@@ -2273,6 +2273,8 @@ local RaidController = {
 		ExitConfirmedSince = 0,
 		PortalNudgeDir = 1,
 		NextPortalNudgeAt = 0,
+		PortalSafetyPad = nil,
+		NextUndergroundLiftAt = 0,
 		LastWinScan = 0,
 		NextTpAt = 0,
 		NextVoteAt = 0,
@@ -2398,16 +2400,76 @@ function RaidController.GetLobbyTarget()
 	return DEFAULT_RAID_PORTAL_CFRAME, "Portal (10964,133,1257)"
 end
 
+function RaidController.DestroyPortalSafetyPad()
+	local pad = RaidController.State.PortalSafetyPad
+	if pad and pad.Parent then
+		pcall(pad.Destroy, pad)
+	end
+	RaidController.State.PortalSafetyPad = nil
+	local stray = workspace:FindFirstChild("ZxT_PortalSafetyPad")
+	if stray then
+		pcall(stray.Destroy, stray)
+	end
+end
+
+function RaidController.EnsurePortalSafetyPad(floorY, baseCf)
+	local basePos = (baseCf or DEFAULT_RAID_PORTAL_CFRAME).Position
+	local padY = (floorY or (basePos.Y - 3)) - 2.05
+	local pad = RaidController.State.PortalSafetyPad
+	if not pad or not pad.Parent then
+		local existing = workspace:FindFirstChild("ZxT_PortalSafetyPad")
+		if existing and existing:IsA("BasePart") then
+			pad = existing
+		else
+			pad = Instance.new("Part")
+			pad.Name = "ZxT_PortalSafetyPad"
+			pad.Anchored = true
+			pad.CanCollide = true
+			pad.CanTouch = false
+			pad.CanQuery = false
+			pad.Transparency = 1
+			pad.CastShadow = false
+			pad.Size = Vector3.new(44, 4, 44)
+			pad.Parent = workspace
+		end
+		RaidController.State.PortalSafetyPad = pad
+	end
+	local targetCf = CFrame.new(basePos.X, padY, basePos.Z)
+	if (pad.Position - targetCf.Position).Magnitude > 0.15 then
+		pad.CFrame = targetCf
+	end
+	return pad
+end
+
 function RaidController.ComputePortalStandCFrame(character, root, baseCf)
 	local basePos = baseCf.Position
 	local floorY = basePos.Y - 3
+	local foundFloor = false
+	local ignoreList = {}
+	if character then
+		table.insert(ignoreList, character)
+	end
+	if RaidController.State.PortalSafetyPad and RaidController.State.PortalSafetyPad.Parent then
+		table.insert(ignoreList, RaidController.State.PortalSafetyPad)
+	end
+
 	local params = RaycastParams.new()
 	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = character and { character } or {}
-	local ok, res = pcall(workspace.Raycast, workspace, Vector3.new(basePos.X, basePos.Y + 45, basePos.Z), Vector3.new(0, -120, 0), params)
+	params.FilterDescendantsInstances = ignoreList
+	params.RespectCanCollide = true
+	params.IgnoreWater = true
+
+	local ok, res = pcall(workspace.Raycast, workspace, Vector3.new(basePos.X, basePos.Y + 14, basePos.Z), Vector3.new(0, -60, 0), params)
 	if ok and res and res.Position then
-		floorY = res.Position.Y
+		local hitModel = res.Instance and res.Instance:FindFirstAncestorOfClass("Model")
+		local isCharHit = hitModel and hitModel:FindFirstChildOfClass("Humanoid") ~= nil
+		if not isCharHit then
+			floorY = res.Position.Y
+			foundFloor = true
+		end
 	end
+
+	RaidController.EnsurePortalSafetyPad(floorY, baseCf)
 
 	local hum = character and character:FindFirstChildOfClass("Humanoid")
 	local hipH = (hum and hum.HipHeight) or 0
@@ -2420,9 +2482,9 @@ function RaidController.ComputePortalStandCFrame(character, root, baseCf)
 		end
 	end
 
-	local standOffset = math.clamp(math.max(hipH + halfRootY, rootToBottom) + 0.6, 3.0, 24.0)
+	local standOffset = math.clamp(math.max(hipH + halfRootY, rootToBottom) + 1.0, 3.5, 22.0)
 	local targetY = math.max(basePos.Y, floorY + standOffset)
-	return CFrame.new(basePos.X, targetY, basePos.Z)
+	return CFrame.new(basePos.X, targetY, basePos.Z), foundFloor, floorY
 end
 
 function RaidController.TryVoteDifficulty()
@@ -2740,6 +2802,7 @@ function RaidController.Step(nav, dt, character, root)
 	end
 
 	if not state.InArena and inArena then
+		RaidController.DestroyPortalSafetyPad()
 		state.ArenaEnteredAt = nowStep
 		state.OutOfArenaSince = 0
 		state.LowHpRetreating = false
@@ -2766,7 +2829,7 @@ function RaidController.Step(nav, dt, character, root)
 		if won then
 			state.CompletedCount = state.CompletedCount + 1
 		end
-		local delay = cfg.PostRaidTpDelay or 1.25
+		local delay = tonumber(cfg.PostRaidTpDelay) or 0
 		local alreadyWaited = state.ExitingRaid == true
 		local remain = alreadyWaited and 0 or ((state.PendingExitAt > nowStep) and (state.PendingExitAt - nowStep) or delay)
 		state.InArena = false
@@ -2825,18 +2888,29 @@ function RaidController.Step(nav, dt, character, root)
 		end
 
 		local lobbyCf, lobbyLabel = RaidController.GetLobbyTarget()
+		local standCf, foundFloor, floorY = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
 		local dx = lobbyCf.Position.X - root.Position.X
 		local dz = lobbyCf.Position.Z - root.Position.Z
 		local horizDist = math.sqrt(dx * dx + dz * dz)
 		local dy = root.Position.Y - lobbyCf.Position.Y
 		local arrivalRadius = math.max(cfg.LobbyArrivalDist or 8, 10)
-		local atPortal = (horizDist <= arrivalRadius) and (dy >= -8) and (dy <= 40)
+		local isUnderground = (root.Position.Y < (floorY - 1.5)) or (dy < -6)
+		local atPortal = (horizDist <= arrivalRadius) and (not isUnderground) and (dy <= 45)
+
+		if hum.PlatformStand then
+			hum.PlatformStand = false
+		end
+		local hState = hum:GetState()
+		if hState == Enum.HumanoidStateType.FallingDown or hState == Enum.HumanoidStateType.Ragdoll or hState == Enum.HumanoidStateType.Physics then
+			pcall(hum.ChangeState, hum, Enum.HumanoidStateType.GettingUp)
+		end
 
 		if not atPortal then
-			state.Status = "INSTANT TP -> " .. lobbyLabel
-			if nowLobby >= state.NextTpAt then
-				state.NextTpAt = nowLobby + 0.45
-				local standCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
+			state.Status = isUnderground and "FIX UNDERGROUND -> PORTAL" or ("INSTANT TP -> " .. lobbyLabel)
+			local tpLimit = isUnderground and state.NextUndergroundLiftAt or state.NextTpAt
+			if nowLobby >= tpLimit then
+				state.NextTpAt = nowLobby + 0.55
+				state.NextUndergroundLiftAt = nowLobby + 0.85
 				TeleportManager.InstantToCFrame(root, standCf, lobbyLabel)
 				state.NextPortalNudgeAt = nowLobby + 1.5
 			end
@@ -3066,11 +3140,32 @@ function RaidController.Step(nav, dt, character, root)
 				return
 			end
 
-			if state.PendingExitAt == 0 and (now - state.ArenaEnteredAt) >= 4.0 and (now - state.LastWinScan) >= 0.30 then
+			if state.PendingExitAt == 0 and (now - state.ArenaEnteredAt) >= 4.0 and (now - state.LastWinScan) >= 0.25 then
 				state.LastWinScan = now
 				if RaidController.DetectRaidComplete(nav.LocalPlayer) then
-					state.PendingExitAt = now + (cfg.PostRaidTpDelay or 1.25)
-					state.ExitPrepared = false
+					local delay = tonumber(cfg.PostRaidTpDelay) or 0
+					if delay <= 0 then
+						state.LastArenaScan = 0
+						local verifyMobs = RaidController.GetArenaMobs(nav, root)
+						if #verifyMobs == 0 then
+							state.PendingExitAt = 0
+							state.ExitPrepared = false
+							state.ExitingRaid = true
+							state.ExitAttempts = 1
+							state.ExitGiveUp = false
+							state.ExitConfirmedSince = 0
+							state.NextExitTpAt = now + 0.30
+							state.ExitHoldCFrame = root.CFrame
+							nav:RestoreCollisions()
+							local standCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
+							TeleportManager.InstantToCFrame(root, standCf, lobbyLabel)
+							state.Status = "WIN -> PORTAL (1/10)"
+							return
+						end
+					else
+						state.PendingExitAt = now + delay
+						state.ExitPrepared = false
+					end
 				end
 			end
 
@@ -3092,7 +3187,7 @@ function RaidController.Step(nav, dt, character, root)
 						state.ExitAttempts = 1
 						state.ExitGiveUp = false
 						state.ExitConfirmedSince = 0
-						state.NextExitTpAt = now + 0.35
+						state.NextExitTpAt = now + 0.30
 						state.ExitHoldCFrame = root.CFrame
 						nav:RestoreCollisions()
 						local standCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
@@ -4398,7 +4493,7 @@ function SettingsManager.Save(nav)
 	end
 
 	local payload = {
-		Version = 546,
+		Version = 548,
 		RaidDifficulty = RaidController.Config.Difficulty,
 		RaidSafeMode = RaidController.Config.SafeLeechMode == true,
 		RaidSafeHeight = RaidController.Config.SafeHeight,
@@ -5296,6 +5391,7 @@ function NavController:SetAutoRaid(value)
 		RaidController.State.Voting = false
 		RaidController.State.VoteCount = 0
 		RaidController.State.NextTpAt = 0
+		RaidController.DestroyPortalSafetyPad()
 		ActionDispatcher.ClearAimLock()
 		TeleportManager.Cancel()
 		HitboxExpander.RestoreAll()
@@ -5825,7 +5921,7 @@ function NavController:BuildUI()
 		Size = UDim2.new(1, -85, 1, 0),
 		Position = UDim2.fromOffset(10, 0),
 		BackgroundTransparency = 1,
-		Text = "ZAIBEOCUTO x TRAIANIMEIRL v5.46",
+		Text = "ZAIBEOCUTO x TRAIANIMEIRL v5.48",
 		TextColor3 = Color3.fromRGB(235, 180, 50),
 		TextSize = 12,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -6559,6 +6655,7 @@ function NavController:Stop()
 	ActionDispatcher.ClearAimLock()
 	ActionDispatcher.ClearWatchers()
 	StatusSync.Active = false
+	RaidController.DestroyPortalSafetyPad()
 	TeleportManager.Cancel()
 	HitboxExpander.RestoreAll()
 	FastModeController.SetEnabled(false, true)
