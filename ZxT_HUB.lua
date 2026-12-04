@@ -1,12 +1,12 @@
--- Zaibeocuto x Traianimeirl HUB | Unified Build v5.48 (Instant Portal TP on Raid Win + Anti-Underground Safety Floor)
+-- Zaibeocuto x Traianimeirl HUB | Unified Build v5.53 (Raw Sea Timer Text + Hydra + Auto SeaMonster & Island/Bar Radar)
 local function _vn(s)
 	return (string.gsub(s, "~(%x%x)", function(h)
 		return string.char(tonumber(h, 16))
 	end))
 end
 local WEAPON_NONE_TEXT = _vn("None (Tay kh~C3~B4ng)")
-local RAID_STATUS_FMT = _vn("[RAID:%s] %s%s | V:%d\nM~E1~BB~A5c ti~C3~AAu: %s | Qu~C3~A1i: %d (#%d) | W:%d L:%d\n[%s] %s | %s (M1:%d Sk:%d)")
-local BOSS_STATUS_FMT = _vn("[BOSS] %s%s | Gi~E1~BA~BFt: %d\nM~E1~BB~A5c ti~C3~AAu: %s (%.1f) | S~E1~BB~91ng: %d\n[%s] %s | %s (M1:%d Sk:%d)")
+local RAID_STATUS_FMT = _vn("[RAID:%s] %s%s | V:%d\nM~E1~BB~A5c ti~C3~AAu: %s | Qu~C3~A1i: %d (#%d) | W:%d L:%d\n[%s] %s | %s (M1:%d Sk:%d)\nHaki: Buso %s | Ken: %s")
+local BOSS_STATUS_FMT = _vn("[BOSS] %s%s | Gi~E1~BA~BFt: %d\nM~E1~BB~A5c ti~C3~AAu: %s (%.1f) | S~E1~BB~91ng: %d\nTimer: Sea %s | Evt %s%s\n[%s] %s | %s (M1:%d Sk:%d)\nHaki: Buso %s | Ken: %s")
 local BOSS_WAIT_TEXT = _vn("Ch~E1~BB~9D Boss xu~E1~BA~A5t hi~E1~BB~87n...")
 
 local env = (type(getgenv) == "function" and getgenv()) or _G
@@ -284,11 +284,13 @@ function ActionDispatcher.ReadPlayerWeaponStats(player)
 		inspectValue(attrName, val)
 	end
 
-	local folders = {
-		player:FindFirstChild("PlayerStats"),
-		player:FindFirstChild("Data"),
-		player:FindFirstChild("Stats"),
-	}
+	local folders = {}
+	for _, fname in ipairs({ "PlayerStats", "Data", "Stats" }) do
+		local f = player:FindFirstChild(fname)
+		if f then
+			table.insert(folders, f)
+		end
+	end
 	for _, folder in ipairs(folders) do
 		if folder then
 			for _, desc in ipairs(folder:GetDescendants()) do
@@ -1172,21 +1174,50 @@ function HitboxExpander.Apply(mobList, expandHitbox, hitboxSize)
 end
 
 -- ============================================================================
--- MODULE 4: StatusSync (v5.30 - Smart Haki State Check + Anti Toggle-Spam Lock)
+-- MODULE 4: StatusSync (v5.49 - Live Ken ON/OFF Status + Force Ken After Dodge Increased)
 -- ============================================================================
+local KEN_TXT_FORCING = _vn("OFF (~C3~89p b~E1~BA~ADt...)")
+local KEN_TXT_WAIT_DODGE = _vn("OFF (Ch~E1~BB~9D h~E1~BB~93i n~C3~A9)")
+local KEN_TXT_ENABLING = _vn("OFF (~C4~90ang b~E1~BA~ADt...)")
+local KEN_TXT_MANUAL_ON = _vn("ON (Th~E1~BB~A7 c~C3~B4ng)")
+local VN_DODGE_NE = _vn("n~C3~A9")
+local VN_DODGE_TANG = _vn("t~C4~83ng")
+local VN_DODGE_HOI = _vn("h~E1~BB~93i")
+
 local StatusSync = {
 	Config = {
-		AuraInterval = 2.5,
+		AuraInterval = 1.0,
 		AllocateInterval = 0.45,
 		AmountPerCall = 10,
 		PointKeyPatterns = { "availablepoint", "skillpoint", "statpoint", "point" },
 	},
 	Active = true,
+	AutoKenEnabled = false,
 	InvokingStat = false,
 	InvokingBuso = false,
 	InvokingKen = false,
+	InvokingKenSince = 0,
 	BusoCharLocked = nil,
-	KenCharLocked = nil,
+	KenIsActive = false,
+	KenConfirmedLive = false,
+	KenBroken = false,
+	KenBrokenAt = 0,
+	KenForceUntil = 0,
+	KenForceAttempts = 0,
+	LastDodgeSignalAt = 0,
+	LastKenSuccessAt = 0,
+	KenActiveChar = nil,
+	KenFiredThisLife = false,
+	KenBlindAttempts = 0,
+	KenTrackedEffect = nil,
+	KenEffectBaseTint = nil,
+	KenTrackedGui = nil,
+	KenTrackedLabel = nil,
+	KenTrackedObj = nil,
+	KenTrackedAttr = nil,
+	KenTracksHighlights = false,
+	KenDodgeWatcherBound = false,
+	KenRetryAfter = 0,
 	LastBusoFire = 0,
 	LastKenFire = 0,
 	LastEventInfo = "Stats ready",
@@ -1224,7 +1255,7 @@ end
 
 local BUSO_ATTR_NAMES = { "Haki", "Buso", "Armament", "BusoHaki", "ArmamentHaki", "HakiActive", "BusoActive", "ArmamentActive", "BusoOn", "HakiOn" }
 local BUSO_LIMB_NAMES = { "RightHand", "LeftHand", "RightLowerArm", "LeftLowerArm", "Right Arm", "Left Arm", "HumanoidRootPart" }
-local KEN_ATTR_NAMES = { "KenOpen", "Ken", "Observation", "KenHaki", "ObservationHaki", "KenActive", "KenOn", "ObsHaki" }
+local KEN_DIRECT_ATTR_NAMES = { "KenOpen", "KenActive", "KenOn", "ObservationActive", "ObservationOn", "InstinctActive" }
 
 function StatusSync.IsBusoActive(player, char)
 	if not char or not char.Parent then
@@ -1278,50 +1309,386 @@ function StatusSync.IsBusoActive(player, char)
 	return false
 end
 
-function StatusSync.IsKenActive(player, char)
+local KEN_KEY_BLACKLIST = {
+	hasken = true,
+	hasobservation = true,
+	hasinstinct = true,
+	kenunlocked = true,
+	kenlevel = true,
+	kenexp = true,
+	kenmax = true,
+	maxdodge = true,
+	maxdodges = true,
+}
+
+local function isStrictKenIdentifier(rawName)
+	local low = string.lower(tostring(rawName or ""))
+	if low == "" or KEN_KEY_BLACKLIST[low] then
+		return false
+	end
+	if string.find(low, "unlock", 1, true) or string.find(low, "level", 1, true) or string.find(low, "exp", 1, true) or string.find(low, "max", 1, true) then
+		return false
+	end
+	return low == "ken"
+		or low == "kenopen"
+		or low == "kenon"
+		or low == "kenactive"
+		or low == "kendodge"
+		or low == "kendodges"
+		or low == "dodge"
+		or low == "dodges"
+		or string.sub(low, 1, 3) == "ken"
+		or string.find(low, "observ", 1, true) ~= nil
+		or string.find(low, "instinct", 1, true) ~= nil
+end
+
+local function isKenGuiOrAncestor(inst, stopAt)
+	local cur = inst
+	local depth = 0
+	while cur and cur ~= stopAt and depth < 5 do
+		local low = string.lower(tostring(cur.Name or ""))
+		if isStrictKenIdentifier(low) or string.find(low, "vignette", 1, true) or string.find(low, "vision", 1, true) then
+			return true
+		end
+		cur = cur.Parent
+		depth = depth + 1
+	end
+	return false
+end
+
+local function isTintChanged(c1, c2)
+	if not c1 or not c2 then
+		return false
+	end
+	return math.abs(c1.R - c2.R) > 0.03 or math.abs(c1.G - c2.G) > 0.03 or math.abs(c1.B - c2.B) > 0.03
+end
+
+local function countActiveHighlights(char)
+	local n = 0
+	local roots = {}
+	for _, rname in ipairs({ "Monster", "MOB" }) do
+		local r = workspace:FindFirstChild(rname)
+		if r then
+			table.insert(roots, r)
+		end
+	end
+	for _, container in ipairs(roots) do
+		if container then
+			for _, desc in ipairs(container:GetDescendants()) do
+				if desc:IsA("Highlight") and desc.Enabled then
+					n = n + 1
+				end
+			end
+		end
+	end
+	for _, plr in ipairs(Players:GetPlayers()) do
+		local pChar = plr.Character
+		if pChar and pChar ~= char then
+			for _, child in ipairs(pChar:GetChildren()) do
+				if child:IsA("Highlight") and child.Enabled then
+					n = n + 1
+				end
+			end
+		end
+	end
+	return n
+end
+
+local function isDodgeTextActive(txt)
+	local s = tostring(txt or "")
+	if s == "" or #s > 40 then
+		return false
+	end
+	local cur, max = string.match(s, "(%d+)%s*/%s*(%d+)")
+	if cur and max then
+		return (tonumber(cur) or 0) > 0
+	end
+	local low = string.lower(s)
+	if string.find(low, "ken", 1, true) or string.find(low, "dodge", 1, true) or string.find(low, "observ", 1, true) then
+		local num = tonumber(string.match(low, "(%d+)"))
+		if num then
+			return num > 0
+		end
+		return true
+	end
+	return false
+end
+
+local function captureKenSnapshot(player, char)
+	local snap = {
+		Effects = {},
+		EffectTints = {},
+		Values = {},
+		CharAttrs = {},
+		PlayerAttrs = {},
+		GuiVis = {},
+		GuiTexts = {},
+		HighlightCount = countActiveHighlights(char),
+	}
+	local cam = workspace.CurrentCamera
+	for _, parent in ipairs({ Lighting, cam }) do
+		if parent then
+			for _, fx in ipairs(parent:GetChildren()) do
+				if fx:IsA("PostEffect") then
+					snap.Effects[fx] = fx.Enabled == true
+					if fx:IsA("ColorCorrectionEffect") then
+						snap.EffectTints[fx] = fx.TintColor
+					end
+				end
+			end
+		end
+	end
+	if char then
+		for k, v in pairs(char:GetAttributes()) do
+			if isStrictKenIdentifier(k) then
+				snap.CharAttrs[k] = v
+			end
+		end
+	end
+	if player then
+		for k, v in pairs(player:GetAttributes()) do
+			if isStrictKenIdentifier(k) then
+				snap.PlayerAttrs[k] = v
+			end
+		end
+	end
+	local folders = {}
+	if char then
+		table.insert(folders, char)
+		local sv = char:FindFirstChild("Services")
+		if sv then table.insert(folders, sv) end
+	end
+	if player then
+		for _, fname in ipairs({ "PlayerStats", "Data", "Stats" }) do
+			local f = player:FindFirstChild(fname)
+			if f then table.insert(folders, f) end
+		end
+	end
+	for _, folder in ipairs(folders) do
+		if folder then
+			for _, desc in ipairs(folder:GetDescendants()) do
+				if desc:IsA("ValueBase") and isStrictKenIdentifier(desc.Name) then
+					snap.Values[desc] = desc.Value
+				end
+			end
+		end
+	end
+	local pGui = player and player:FindFirstChild("PlayerGui")
+	if pGui then
+		for _, gui in ipairs(pGui:GetChildren()) do
+			if gui:IsA("ScreenGui") and gui.Name ~= "NavControllerGui" then
+				if isStrictKenIdentifier(gui.Name) then
+					snap.GuiVis[gui] = gui.Enabled == true
+				end
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if desc:IsA("GuiObject") then
+						local isKenNamed = isKenGuiOrAncestor(desc, gui)
+						if isKenNamed then
+							snap.GuiVis[desc] = desc.Visible == true
+						end
+						if desc:IsA("TextLabel") and desc.Visible and #desc.Text > 0 and #desc.Text <= 40 then
+							if isKenNamed or isDodgeTextActive(desc.Text) then
+								snap.GuiTexts[desc] = desc.Text
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	return snap
+end
+
+local function detectKenDelta(player, char, snap)
+	local cam = workspace.CurrentCamera
+	for _, parent in ipairs({ Lighting, cam }) do
+		if parent then
+			for _, fx in ipairs(parent:GetChildren()) do
+				if fx:IsA("PostEffect") then
+					if fx.Enabled and not snap.Effects[fx] then
+						StatusSync.KenTrackedEffect = fx
+						StatusSync.KenEffectBaseTint = nil
+						return true
+					end
+					if fx:IsA("ColorCorrectionEffect") and fx.Enabled and snap.EffectTints[fx] and isTintChanged(fx.TintColor, snap.EffectTints[fx]) then
+						StatusSync.KenTrackedEffect = fx
+						StatusSync.KenEffectBaseTint = snap.EffectTints[fx]
+						return true
+					end
+				end
+			end
+		end
+	end
+	if char then
+		for k, v in pairs(char:GetAttributes()) do
+			if isStrictKenIdentifier(k) and isTruthyAuraVal(v) and not isTruthyAuraVal(snap.CharAttrs[k]) then
+				StatusSync.KenTrackedObj = char
+				StatusSync.KenTrackedAttr = k
+				return true
+			end
+		end
+	end
+	if player then
+		for k, v in pairs(player:GetAttributes()) do
+			if isStrictKenIdentifier(k) and isTruthyAuraVal(v) and not isTruthyAuraVal(snap.PlayerAttrs[k]) then
+				StatusSync.KenTrackedObj = player
+				StatusSync.KenTrackedAttr = k
+				return true
+			end
+		end
+	end
+	local folders = {}
+	if char then
+		table.insert(folders, char)
+		local sv = char:FindFirstChild("Services")
+		if sv then table.insert(folders, sv) end
+	end
+	if player then
+		for _, fname in ipairs({ "PlayerStats", "Data", "Stats" }) do
+			local f = player:FindFirstChild(fname)
+			if f then table.insert(folders, f) end
+		end
+	end
+	for _, folder in ipairs(folders) do
+		if folder then
+			for _, desc in ipairs(folder:GetDescendants()) do
+				if desc:IsA("ValueBase") and isStrictKenIdentifier(desc.Name) then
+					local prev = snap.Values[desc]
+					if isTruthyAuraVal(desc.Value) and not isTruthyAuraVal(prev) then
+						StatusSync.KenTrackedObj = desc
+						StatusSync.KenTrackedAttr = nil
+						return true
+					end
+				end
+			end
+		end
+	end
+	local pGui = player and player:FindFirstChild("PlayerGui")
+	if pGui then
+		for _, gui in ipairs(pGui:GetChildren()) do
+			if gui:IsA("ScreenGui") and gui.Name ~= "NavControllerGui" and gui.Enabled then
+				if snap.GuiVis[gui] == false and isStrictKenIdentifier(gui.Name) then
+					StatusSync.KenTrackedGui = gui
+					return true
+				end
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if desc:IsA("GuiObject") and desc.Visible then
+						if snap.GuiVis[desc] == false and isKenGuiOrAncestor(desc, gui) then
+							StatusSync.KenTrackedGui = desc
+							return true
+						elseif desc:IsA("TextLabel") then
+							local prevTxt = snap.GuiTexts[desc]
+							if prevTxt ~= nil and desc.Text ~= prevTxt and isDodgeTextActive(desc.Text) then
+								StatusSync.KenTrackedLabel = desc
+								return true
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+	if countActiveHighlights(char) > (snap.HighlightCount or 0) then
+		StatusSync.KenTracksHighlights = true
+		return true
+	end
+	return false
+end
+
+function StatusSync.IsKenConfirmedOn(player, char)
 	if not char or not char.Parent then
 		return false
 	end
 
-	for _, name in ipairs(KEN_ATTR_NAMES) do
+	for _, name in ipairs(KEN_DIRECT_ATTR_NAMES) do
 		if isTruthyAuraVal(char:GetAttribute(name)) or (player and isTruthyAuraVal(player:GetAttribute(name))) then
 			return true
 		end
 	end
-	for attrName, val in pairs(char:GetAttributes()) do
-		if isTruthyAuraVal(val) then
-			local low = string.lower(attrName)
-			local isKenName = (low == "ken" or string.sub(low, 1, 3) == "ken" or string.find(low, "observ", 1, true) ~= nil)
-			if isKenName then
+	local directContainers = { char, char:FindFirstChild("Services") }
+	for _, container in ipairs(directContainers) do
+		if container then
+			for _, name in ipairs(KEN_DIRECT_ATTR_NAMES) do
+				local obj = container:FindFirstChild(name)
+				if obj and obj:IsA("BoolValue") and obj.Value == true then
+					StatusSync.KenTrackedObj = obj
+					StatusSync.KenTrackedAttr = nil
+					return true
+				end
+			end
+			local kenBool = container:FindFirstChild("Ken")
+			if kenBool and kenBool:IsA("BoolValue") and kenBool.Value == true then
+				StatusSync.KenTrackedObj = kenBool
+				StatusSync.KenTrackedAttr = nil
 				return true
 			end
 		end
 	end
 
-	local containers = { char, char:FindFirstChild("Services") }
-	for _, container in ipairs(containers) do
-		if container then
-			for _, name in ipairs(KEN_ATTR_NAMES) do
-				local obj = container:FindFirstChild(name)
-				if obj and isAuraChildActive(obj) then
-					return true
-				end
+	local fx = StatusSync.KenTrackedEffect
+	if fx and fx.Parent and fx:IsA("PostEffect") then
+		if StatusSync.KenEffectBaseTint and fx:IsA("ColorCorrectionEffect") then
+			if fx.Enabled and isTintChanged(fx.TintColor, StatusSync.KenEffectBaseTint) then
+				return true
 			end
-			for _, child in ipairs(container:GetChildren()) do
-				local low = string.lower(child.Name)
-				if (low == "ken" or string.sub(low, 1, 3) == "ken" or string.find(low, "observ", 1, true) ~= nil) and isAuraChildActive(child) then
-					return true
+		elseif fx.Enabled then
+			return true
+		end
+	end
+
+	local guiObj = StatusSync.KenTrackedGui
+	if guiObj and guiObj.Parent then
+		if guiObj:IsA("ScreenGui") and guiObj.Enabled then
+			return true
+		elseif guiObj:IsA("GuiObject") and guiObj.Visible then
+			local cur = guiObj.Parent
+			local chainOk = true
+			while cur and cur ~= player do
+				if cur:IsA("ScreenGui") and not cur.Enabled then
+					chainOk = false
+					break
+				elseif cur:IsA("GuiObject") and not cur.Visible then
+					chainOk = false
+					break
 				end
+				cur = cur.Parent
+			end
+			if chainOk then
+				return true
 			end
 		end
 	end
 
-	for _, fx in ipairs(Lighting:GetChildren()) do
-		if fx:IsA("ColorCorrectionEffect") or fx:IsA("BlurEffect") or fx:IsA("BloomEffect") then
-			if fx.Enabled then
-				local low = string.lower(fx.Name)
-				if low == "ken" or string.sub(low, 1, 3) == "ken" or string.find(low, "observ", 1, true) ~= nil then
-					return true
+	local lbl = StatusSync.KenTrackedLabel
+	if lbl and lbl.Parent and lbl:IsA("TextLabel") and lbl.Visible and isDodgeTextActive(lbl.Text) then
+		return true
+	end
+
+	local obj = StatusSync.KenTrackedObj
+	if obj and obj.Parent then
+		if StatusSync.KenTrackedAttr then
+			if isTruthyAuraVal(obj:GetAttribute(StatusSync.KenTrackedAttr)) then
+				return true
+			end
+		elseif obj:IsA("ValueBase") and isTruthyAuraVal(obj.Value) then
+			return true
+		end
+	end
+
+	if StatusSync.KenTracksHighlights and countActiveHighlights(char) > 0 then
+		return true
+	end
+
+	local cam = workspace.CurrentCamera
+	for _, parent in ipairs({ Lighting, cam }) do
+		if parent then
+			for _, inst in ipairs(parent:GetChildren()) do
+				if inst:IsA("PostEffect") and inst.Enabled then
+					local low = string.lower(inst.Name)
+					if low == "ken" or string.sub(low, 1, 3) == "ken" or string.find(low, "observ", 1, true) or string.find(low, "instinct", 1, true) then
+						StatusSync.KenTrackedEffect = inst
+						return true
+					end
 				end
 			end
 		end
@@ -1330,12 +1697,113 @@ function StatusSync.IsKenActive(player, char)
 	return false
 end
 
+function StatusSync.IsKenFastCheck(player, char)
+	if not char or not char.Parent then
+		return false
+	end
+	for _, name in ipairs(KEN_DIRECT_ATTR_NAMES) do
+		if isTruthyAuraVal(char:GetAttribute(name)) or (player and isTruthyAuraVal(player:GetAttribute(name))) then
+			return true
+		end
+	end
+	local fx = StatusSync.KenTrackedEffect
+	if fx and fx.Parent and fx:IsA("PostEffect") then
+		if StatusSync.KenEffectBaseTint and fx:IsA("ColorCorrectionEffect") then
+			if fx.Enabled and isTintChanged(fx.TintColor, StatusSync.KenEffectBaseTint) then
+				return true
+			end
+		elseif fx.Enabled then
+			return true
+		end
+	end
+	local obj = StatusSync.KenTrackedObj
+	if obj and obj.Parent then
+		if StatusSync.KenTrackedAttr then
+			if isTruthyAuraVal(obj:GetAttribute(StatusSync.KenTrackedAttr)) then
+				return true
+			end
+		elseif obj:IsA("ValueBase") and isTruthyAuraVal(obj.Value) then
+			return true
+		end
+	end
+	local guiObj = StatusSync.KenTrackedGui
+	if guiObj and guiObj.Parent then
+		if guiObj:IsA("ScreenGui") and guiObj.Enabled then
+			return true
+		elseif guiObj:IsA("GuiObject") and guiObj.Visible then
+			return true
+		end
+	end
+	local lbl = StatusSync.KenTrackedLabel
+	if lbl and lbl.Parent and lbl:IsA("TextLabel") and lbl.Visible and isDodgeTextActive(lbl.Text) then
+		return true
+	end
+	return StatusSync.KenConfirmedLive == true
+end
+
+function StatusSync.GetBusoStatusText(player, config)
+	local char = player and player.Character
+	if char and StatusSync.IsBusoActive(player, char) then
+		return "ON"
+	end
+	if not config or not config.AutoAuraA then
+		return "OFF"
+	end
+	if StatusSync.BusoCharLocked == char and char ~= nil then
+		return "ON"
+	end
+	return "OFF"
+end
+
+function StatusSync.GetKenStatusText(player, config)
+	local char = player and player.Character
+	local isOn = StatusSync.IsKenFastCheck(player, char)
+	if not config or not config.AutoAuraB then
+		return isOn and KEN_TXT_MANUAL_ON or "OFF"
+	end
+	if isOn then
+		return "ON"
+	end
+	local now = os.clock()
+	if now < (StatusSync.KenForceUntil or 0) then
+		return KEN_TXT_FORCING
+	end
+	if StatusSync.KenBroken then
+		return KEN_TXT_WAIT_DODGE
+	end
+	if StatusSync.InvokingKen then
+		return KEN_TXT_ENABLING
+	end
+	if StatusSync.KenIsActive and StatusSync.KenActiveChar == char then
+		return "ON"
+	end
+	return "OFF"
+end
+
 function StatusSync.ResetAuraLocks(which)
 	if not which or which == "Buso" then
 		StatusSync.BusoCharLocked = nil
 	end
 	if not which or which == "Ken" then
-		StatusSync.KenCharLocked = nil
+		StatusSync.KenIsActive = false
+		StatusSync.KenConfirmedLive = false
+		StatusSync.KenBroken = false
+		StatusSync.KenBrokenAt = 0
+		StatusSync.KenForceUntil = 0
+		StatusSync.KenForceAttempts = 0
+		StatusSync.LastKenSuccessAt = 0
+		StatusSync.KenActiveChar = nil
+		StatusSync.KenFiredThisLife = false
+		StatusSync.KenBlindAttempts = 0
+		StatusSync.KenTrackedEffect = nil
+		StatusSync.KenEffectBaseTint = nil
+		StatusSync.KenTrackedGui = nil
+		StatusSync.KenTrackedLabel = nil
+		StatusSync.KenTrackedObj = nil
+		StatusSync.KenTrackedAttr = nil
+		StatusSync.KenTracksHighlights = false
+		StatusSync.KenRetryAfter = 0
+		StatusSync.LastKenFire = 0
 	end
 end
 
@@ -1378,26 +1846,117 @@ function StatusSync.SyncAurasStep(player, config)
 		end
 	end
 
+	if StatusSync.InvokingKen and (now - (StatusSync.InvokingKenSince or 0)) >= 3.0 then
+		StatusSync.InvokingKen = false
+	end
+
+	StatusSync.AutoKenEnabled = config.AutoAuraB == true
+	local confirmedNow = StatusSync.IsKenConfirmedOn(player, char)
+	StatusSync.KenConfirmedLive = confirmedNow
+
 	if config.AutoAuraB and not StatusSync.InvokingKen then
-		if StatusSync.IsKenActive(player, char) then
-			StatusSync.KenCharLocked = nil
-		elseif StatusSync.KenCharLocked ~= char and (now - StatusSync.LastKenFire) >= 1.5 then
-			local kenFn = RemoteResolver.Get("Chest.Remotes.Functions.KenEvent")
-			if kenFn and kenFn:IsA("RemoteFunction") then
-				StatusSync.InvokingKen = true
-				StatusSync.LastKenFire = now
-				task.spawn(function()
-					pcall(kenFn.InvokeServer, kenFn, true)
-					task.wait(0.65)
-					if StatusSync.Active and player.Character == char then
-						if StatusSync.IsKenActive(player, char) then
-							StatusSync.KenCharLocked = nil
-						else
-							StatusSync.KenCharLocked = char
+		if StatusSync.KenActiveChar ~= char then
+			StatusSync.KenActiveChar = char
+			StatusSync.KenIsActive = false
+			StatusSync.KenBroken = false
+			StatusSync.KenBrokenAt = 0
+			StatusSync.KenForceUntil = 0
+			StatusSync.KenForceAttempts = 0
+			StatusSync.LastKenSuccessAt = 0
+			StatusSync.KenFiredThisLife = false
+			StatusSync.KenBlindAttempts = 0
+			StatusSync.KenRetryAfter = 0
+		end
+
+		if confirmedNow then
+			StatusSync.KenIsActive = true
+			StatusSync.KenBroken = false
+			StatusSync.KenForceUntil = 0
+			StatusSync.KenForceAttempts = 0
+			StatusSync.KenFiredThisLife = true
+			StatusSync.KenBlindAttempts = 0
+			StatusSync.KenRetryAfter = 0
+		else
+			local hasSensor = (StatusSync.KenTrackedEffect ~= nil)
+				or (StatusSync.KenTrackedGui ~= nil)
+				or (StatusSync.KenTrackedLabel ~= nil)
+				or (StatusSync.KenTrackedObj ~= nil)
+				or StatusSync.KenTracksHighlights
+
+			local inForceWindow = now < (StatusSync.KenForceUntil or 0)
+
+			if StatusSync.KenIsActive and not inForceWindow then
+				-- Ken just broke (0 dodges): wait for "Dodge increased" (or 10s safety fallback)
+				StatusSync.KenIsActive = false
+				StatusSync.KenBroken = true
+				StatusSync.KenBrokenAt = now
+				StatusSync.KenFiredThisLife = false
+				StatusSync.KenBlindAttempts = 0
+				StatusSync.KenRetryAfter = now + 10.0
+			end
+
+			local canFire = inForceWindow or (not StatusSync.KenFiredThisLife) or hasSensor or StatusSync.KenBroken
+			local minGap = inForceWindow and 1.2 or 1.5
+			if canFire and now >= (StatusSync.KenRetryAfter or 0) and (now - StatusSync.LastKenFire) >= minGap then
+				local kenFn = RemoteResolver.Get("Chest.Remotes.Functions.KenEvent")
+				if kenFn and kenFn:IsA("RemoteFunction") then
+					StatusSync.InvokingKen = true
+					StatusSync.InvokingKenSince = now
+					StatusSync.LastKenFire = now
+					local snap = captureKenSnapshot(player, char)
+					task.spawn(function()
+						local ok, res = pcall(kenFn.InvokeServer, kenFn, true)
+						local sensorMatched = false
+						if ok then
+							StatusSync.KenFiredThisLife = true
+							for _, delayStep in ipairs({ 0.15, 0.25, 0.40 }) do
+								task.wait(delayStep)
+								if not StatusSync.Active or player.Character ~= char then
+									break
+								end
+								if detectKenDelta(player, char, snap) or StatusSync.IsKenConfirmedOn(player, char) then
+									sensorMatched = true
+									break
+								end
+							end
 						end
-					end
-					StatusSync.InvokingKen = false
-				end)
+
+						if StatusSync.Active and player.Character == char then
+							local resPositive = ok and (res == true or (type(res) == "number" and res > 0))
+							if sensorMatched or resPositive then
+								StatusSync.KenIsActive = true
+								StatusSync.KenConfirmedLive = sensorMatched or StatusSync.IsKenConfirmedOn(player, char)
+								StatusSync.KenBroken = false
+								StatusSync.KenForceUntil = 0
+								StatusSync.KenForceAttempts = 0
+								StatusSync.KenBlindAttempts = 0
+								StatusSync.LastKenSuccessAt = os.clock()
+								StatusSync.KenRetryAfter = 0
+							elseif ok then
+								StatusSync.KenConfirmedLive = false
+								if os.clock() < (StatusSync.KenForceUntil or 0) then
+									StatusSync.KenForceAttempts = (StatusSync.KenForceAttempts or 0) + 1
+									StatusSync.KenFiredThisLife = false
+									if StatusSync.KenForceAttempts < 5 then
+										StatusSync.KenRetryAfter = os.clock() + 1.5
+									else
+										StatusSync.KenForceUntil = 0
+										StatusSync.KenRetryAfter = os.clock() + 4.5
+									end
+								else
+									StatusSync.KenBlindAttempts = (StatusSync.KenBlindAttempts or 0) + 1
+									local backoff = (StatusSync.KenBlindAttempts >= 3) and 6.0 or 3.0
+									StatusSync.KenRetryAfter = os.clock() + backoff
+								end
+							else
+								StatusSync.KenConfirmedLive = false
+								StatusSync.KenFiredThisLife = false
+								StatusSync.KenRetryAfter = os.clock() + 2.0
+							end
+						end
+						StatusSync.InvokingKen = false
+					end)
+				end
 			end
 		end
 	end
@@ -1434,9 +1993,124 @@ function StatusSync.GetStatsRemote(player)
 	return nil
 end
 
+function StatusSync.BindDodgeWatcher(player, config)
+	if StatusSync.KenDodgeWatcherBound or not player then
+		return
+	end
+	StatusSync.KenDodgeWatcherBound = true
+
+	local function isDodgeIncreaseMessage(rawText)
+		local low = string.lower(tostring(rawText or ""))
+		if low == "" or #low > 90 then
+			return false
+		end
+		if string.find(low, "dodge", 1, true) then
+			if string.find(low, "increas", 1, true)
+				or string.find(low, "recover", 1, true)
+				or string.find(low, "restor", 1, true)
+				or string.find(low, "regen", 1, true)
+				or string.find(low, "+1", 1, true)
+				or string.find(low, "ready", 1, true)
+			then
+				return true
+			end
+		end
+		if string.find(low, VN_DODGE_NE, 1, true) then
+			if string.find(low, VN_DODGE_TANG, 1, true)
+				or string.find(low, VN_DODGE_HOI, 1, true)
+				or string.find(low, "+1", 1, true)
+			then
+				return true
+			end
+		end
+		return false
+	end
+
+	local function onDodgeSignalText(rawText)
+		if not StatusSync.Active or not config.AutoAuraB then
+			return
+		end
+		if not isDodgeIncreaseMessage(rawText) then
+			return
+		end
+		local now = os.clock()
+		if (now - (StatusSync.LastDodgeSignalAt or 0)) < 0.8 then
+			return
+		end
+		StatusSync.LastDodgeSignalAt = now
+
+		local char = player.Character
+		if not char or not char.Parent then
+			return
+		end
+		-- Never toggle OFF if Ken is genuinely confirmed ON right now or was just confirmed ON < 2s ago
+		if StatusSync.IsKenConfirmedOn(player, char) then
+			StatusSync.KenIsActive = true
+			StatusSync.KenConfirmedLive = true
+			StatusSync.KenBroken = false
+			StatusSync.KenForceUntil = 0
+			return
+		end
+		if (now - (StatusSync.LastKenSuccessAt or 0)) < 2.0 then
+			return
+		end
+
+		-- Ken is OFF when "Dodge increased" appeared -> enter mandatory enforcement window until Ken is truly ON
+		StatusSync.KenIsActive = false
+		StatusSync.KenConfirmedLive = false
+		StatusSync.KenBroken = true
+		StatusSync.KenFiredThisLife = false
+		StatusSync.KenBlindAttempts = 0
+		StatusSync.KenForceAttempts = 0
+		StatusSync.KenForceUntil = now + 14.0
+		StatusSync.KenRetryAfter = now + 0.25
+		task.delay(0.30, function()
+			if StatusSync.Active and config.AutoAuraB then
+				StatusSync.SyncAurasStep(player, config)
+			end
+		end)
+	end
+
+	local function hookTextObj(obj)
+		if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+			if obj.Visible and obj.Text ~= "" then
+				onDodgeSignalText(obj.Text)
+			end
+			obj:GetPropertyChangedSignal("Text"):Connect(function()
+				if obj.Visible then
+					onDodgeSignalText(obj.Text)
+				end
+			end)
+			obj:GetPropertyChangedSignal("Visible"):Connect(function()
+				if obj.Visible and obj.Text ~= "" then
+					onDodgeSignalText(obj.Text)
+				end
+			end)
+		end
+	end
+
+	task.spawn(function()
+		local pGui = player:FindFirstChild("PlayerGui") or player:WaitForChild("PlayerGui", 5)
+		if not pGui or not StatusSync.Active then
+			return
+		end
+		for _, desc in ipairs(pGui:GetDescendants()) do
+			if not desc:IsDescendantOf(CoreGui) then
+				hookTextObj(desc)
+			end
+		end
+		pGui.DescendantAdded:Connect(function(desc)
+			if StatusSync.Active then
+				hookTextObj(desc)
+			end
+		end)
+	end)
+end
+
 function StatusSync.StartLoops(player, config)
 	StatusSync.Active = true
 	StatusSync.ResetAuraLocks()
+	StatusSync.BindDodgeWatcher(player, config)
 
 	task.spawn(function()
 		while StatusSync.Active do
@@ -1647,11 +2321,11 @@ function QuestManager.GetPlayerLevel(player)
 
 	local bestLvl = 0
 	local bestObj = nil
-	local statFolders = {
-		player:FindFirstChild("PlayerStats"),
-		player:FindFirstChild("leaderstats"),
-		player:FindFirstChild("Data"),
-	}
+	local statFolders = {}
+	for _, fname in ipairs({ "PlayerStats", "leaderstats", "Data" }) do
+		local f = player:FindFirstChild(fname)
+		if f then table.insert(statFolders, f) end
+	end
 	for _, folder in ipairs(statFolders) do
 		if folder then
 			for _, desc in ipairs(folder:GetDescendants()) do
@@ -1868,10 +2542,13 @@ function QuestManager.ScanNpcs()
 		end
 	end
 
-	local containers = {
-		workspace:FindFirstChild("AllNPC"),
-		ReplicatedStorage:FindFirstChild("AllNPC"),
-	}
+	local containers = {}
+	local wsNpc = workspace:FindFirstChild("AllNPC")
+	if wsNpc then table.insert(containers, wsNpc) end
+	local rsAllNpc = ReplicatedStorage:FindFirstChild("AllNPC")
+	if rsAllNpc then table.insert(containers, rsAllNpc) end
+	local rsNpc = ReplicatedStorage:FindFirstChild("NPC")
+	if rsNpc then table.insert(containers, rsNpc) end
 	local scannedAny = false
 	for _, container in ipairs(containers) do
 		if container then
@@ -2222,7 +2899,7 @@ function QuestManager.Step(player, root, autoAbandonOutdated, nav)
 end
 
 -- ============================================================================
--- MODULE 7: RaidController (v5.48 - Instant Win Portal TP + Anti-Underground Safety Floor + Dragon Stand)
+-- MODULE 7: RaidController (v5.42 - Safe High Ranged Combat + Low-HP <30%/50% Retreat + Configurable Safe Height)
 -- ============================================================================
 local DEFAULT_RAID_PORTAL_CFRAME = CFrame.new(10964, 133, 1257)
 local RAID_DIFFICULTIES = { "Easy", "Normal", "Hard" }
@@ -2239,7 +2916,6 @@ local RaidController = {
 		ArenaRadius = 2500,
 		ArenaMinY = 2500,
 		LobbyArrivalDist = 8,
-		PostRaidTpDelay = 0,
 		HopInterval = 0.25,
 	},
 	State = {
@@ -2261,20 +2937,6 @@ local RaidController = {
 		LastBroadScan = 0,
 		LobbyCooldownUntil = 0,
 		ForcePortalUntil = 0,
-		ArenaEnteredAt = 0,
-		OutOfArenaSince = 0,
-		PendingExitAt = 0,
-		ExitPrepared = false,
-		ExitingRaid = false,
-		ExitAttempts = 0,
-		NextExitTpAt = 0,
-		ExitGiveUp = false,
-		ExitHoldCFrame = nil,
-		ExitConfirmedSince = 0,
-		PortalNudgeDir = 1,
-		NextPortalNudgeAt = 0,
-		PortalSafetyPad = nil,
-		NextUndergroundLiftAt = 0,
 		LastWinScan = 0,
 		NextTpAt = 0,
 		NextVoteAt = 0,
@@ -2307,72 +2969,6 @@ local VICTORY_PATTERNS = {
 	"back to island",
 	"leaving in",
 	"leave in",
-	"exiting in",
-	"exit in",
-	_vn("chi~E1~BA~BFn th~E1~BA~AFng"),
-	_vn("b~E1~BA~A1n ~C4~91~C3~A3 th~E1~BA~AFng"),
-	_vn("ho~C3~A0n th~C3~A0nh raid"),
-	_vn("ho~C3~A0n th~C3~A0nh ~C4~91~E1~BB~99t k~C3~ADch"),
-	_vn("~C4~91~E1~BB~99t k~C3~ADch ho~C3~A0n"),
-	_vn("ho~C3~A0n th~C3~A0nh h~E1~BA~A7m ng~E1~BB~A5c"),
-	_vn("ho~C3~A0n th~C3~A0nh ng~E1~BB~A5c t~E1~BB~91i"),
-	_vn("ng~E1~BB~A5c t~E1~BB~91i ho~C3~A0n"),
-	_vn("ho~C3~A0n th~C3~A0nh t~E1~BA~A5t c~E1~BA~A3"),
-	_vn("~C4~91~C3~A3 ho~C3~A0n th~C3~A0nh"),
-	_vn("ch~C3~BAc m~E1~BB~ABng"),
-	_vn("d~E1~BB~8Bch chuy~E1~BB~83n v~E1~BB~81"),
-	_vn("d~E1~BB~8Bch chuy~E1~BB~83n trong"),
-	_vn("d~E1~BB~8Bch chuy~E1~BB~83n sau"),
-	_vn("~C4~91~C6~B0~E1~BB~A3c d~E1~BB~8Bch chuy~E1~BB~83n"),
-	_vn("quay v~E1~BB~81"),
-	_vn("quay l~E1~BA~A1i"),
-	_vn("tr~E1~BB~9F v~E1~BB~81"),
-	_vn("r~E1~BB~9Di kh~E1~BB~8Fi trong"),
-	_vn("r~E1~BB~9Di kh~E1~BB~8Fi sau"),
-	_vn("r~E1~BB~9Di ~C4~91i trong"),
-	_vn("r~E1~BB~9Di ~C4~91i sau"),
-	_vn("tho~C3~A1t sau"),
-	_vn("tho~C3~A1t trong"),
-}
-
-local IGNORED_VICTORY_GUIS = {
-	"navcontrollergui",
-	"chat",
-	"bubble",
-	"topbar",
-	"backpack",
-	"inventory",
-	"playerlist",
-	"leaderboard",
-	"freecam",
-	"touchgui",
-	"settings",
-	"shop",
-}
-
-local MIDWAVE_VN_WORDS = {
-	_vn("~C4~91~E1~BB~A3t"),
-	_vn("t~E1~BA~A7ng"),
-	_vn("v~C3~B2ng"),
-	_vn("ti~E1~BA~BFp theo"),
-	_vn("chu~E1~BA~A9n b~E1~BB~8B"),
-	_vn("b~E1~BA~AFt ~C4~91~E1~BA~A7u"),
-	_vn("sang t~E1~BA~A7ng"),
-	_vn("sang ~C4~91~E1~BB~A3t"),
-}
-
-local FINAL_VN_WORDS = {
-	_vn("t~E1~BA~A5t c~E1~BA~A3"),
-	_vn("cu~E1~BB~91i"),
-	_vn("chi~E1~BA~BFn th~E1~BA~AFng"),
-	_vn("quay v~E1~BB~81"),
-	_vn("tr~E1~BB~9F v~E1~BB~81"),
-	_vn("s~E1~BA~A3nh"),
-	_vn("~C4~91~E1~BA~A3o"),
-	_vn("xong"),
-	_vn("ho~C3~A0n t~E1~BA~A5t"),
-	_vn("ph~E1~BA~A7n th~C6~B0~E1~BB~9Fng"),
-	_vn("k~E1~BA~BFt th~C3~BAc"),
 }
 
 local function isGuiVisible(obj)
@@ -2398,93 +2994,6 @@ end
 
 function RaidController.GetLobbyTarget()
 	return DEFAULT_RAID_PORTAL_CFRAME, "Portal (10964,133,1257)"
-end
-
-function RaidController.DestroyPortalSafetyPad()
-	local pad = RaidController.State.PortalSafetyPad
-	if pad and pad.Parent then
-		pcall(pad.Destroy, pad)
-	end
-	RaidController.State.PortalSafetyPad = nil
-	local stray = workspace:FindFirstChild("ZxT_PortalSafetyPad")
-	if stray then
-		pcall(stray.Destroy, stray)
-	end
-end
-
-function RaidController.EnsurePortalSafetyPad(floorY, baseCf)
-	local basePos = (baseCf or DEFAULT_RAID_PORTAL_CFRAME).Position
-	local padY = (floorY or (basePos.Y - 3)) - 2.05
-	local pad = RaidController.State.PortalSafetyPad
-	if not pad or not pad.Parent then
-		local existing = workspace:FindFirstChild("ZxT_PortalSafetyPad")
-		if existing and existing:IsA("BasePart") then
-			pad = existing
-		else
-			pad = Instance.new("Part")
-			pad.Name = "ZxT_PortalSafetyPad"
-			pad.Anchored = true
-			pad.CanCollide = true
-			pad.CanTouch = false
-			pad.CanQuery = false
-			pad.Transparency = 1
-			pad.CastShadow = false
-			pad.Size = Vector3.new(44, 4, 44)
-			pad.Parent = workspace
-		end
-		RaidController.State.PortalSafetyPad = pad
-	end
-	local targetCf = CFrame.new(basePos.X, padY, basePos.Z)
-	if (pad.Position - targetCf.Position).Magnitude > 0.15 then
-		pad.CFrame = targetCf
-	end
-	return pad
-end
-
-function RaidController.ComputePortalStandCFrame(character, root, baseCf)
-	local basePos = baseCf.Position
-	local floorY = basePos.Y - 3
-	local foundFloor = false
-	local ignoreList = {}
-	if character then
-		table.insert(ignoreList, character)
-	end
-	if RaidController.State.PortalSafetyPad and RaidController.State.PortalSafetyPad.Parent then
-		table.insert(ignoreList, RaidController.State.PortalSafetyPad)
-	end
-
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.FilterDescendantsInstances = ignoreList
-	params.RespectCanCollide = true
-	params.IgnoreWater = true
-
-	local ok, res = pcall(workspace.Raycast, workspace, Vector3.new(basePos.X, basePos.Y + 14, basePos.Z), Vector3.new(0, -60, 0), params)
-	if ok and res and res.Position then
-		local hitModel = res.Instance and res.Instance:FindFirstAncestorOfClass("Model")
-		local isCharHit = hitModel and hitModel:FindFirstChildOfClass("Humanoid") ~= nil
-		if not isCharHit then
-			floorY = res.Position.Y
-			foundFloor = true
-		end
-	end
-
-	RaidController.EnsurePortalSafetyPad(floorY, baseCf)
-
-	local hum = character and character:FindFirstChildOfClass("Humanoid")
-	local hipH = (hum and hum.HipHeight) or 0
-	local halfRootY = (root and root.Size and (root.Size.Y * 0.5)) or 1
-	local rootToBottom = 0
-	if character and root then
-		local okBb, bbCf, bbSz = pcall(character.GetBoundingBox, character)
-		if okBb and typeof(bbCf) == "CFrame" and typeof(bbSz) == "Vector3" then
-			rootToBottom = math.max(0, root.Position.Y - (bbCf.Position.Y - bbSz.Y * 0.5))
-		end
-	end
-
-	local standOffset = math.clamp(math.max(hipH + halfRootY, rootToBottom) + 1.0, 3.5, 22.0)
-	local targetY = math.max(basePos.Y, floorY + standOffset)
-	return CFrame.new(basePos.X, targetY, basePos.Z), foundFloor, floorY
 end
 
 function RaidController.TryVoteDifficulty()
@@ -2520,16 +3029,6 @@ function RaidController.TryVoteDifficulty()
 	return true
 end
 
-local function isIgnoredVictoryGui(name)
-	local low = string.lower(tostring(name or ""))
-	for _, skip in ipairs(IGNORED_VICTORY_GUIS) do
-		if string.find(low, skip, 1, true) then
-			return true
-		end
-	end
-	return false
-end
-
 function RaidController.DetectRaidComplete(player)
 	local pGui = player and player:FindFirstChild("PlayerGui")
 	if not pGui then
@@ -2540,48 +3039,16 @@ function RaidController.DetectRaidComplete(player)
 		for _, child in ipairs(parent:GetChildren()) do
 			if child:IsA("GuiObject") and child.Visible then
 				if child:IsA("TextLabel") or child:IsA("TextButton") then
-					local absSz = child.AbsoluteSize
-					if absSz.X >= 2 and absSz.Y >= 2 and child.TextTransparency < 0.85 then
-						local rawText = tostring(child.Text or "")
-						if rawText ~= "" and #rawText <= 120 then
-							local low = string.lower(rawText)
-							local hasWaveWord = (string.find(low, "wave", 1, true) ~= nil)
-								or (string.find(low, "floor", 1, true) ~= nil)
-								or (string.find(low, "stage", 1, true) ~= nil)
-								or (string.find(low, "round", 1, true) ~= nil)
-								or (string.find(low, "next ", 1, true) ~= nil)
-								or (string.find(low, "starting", 1, true) ~= nil)
-								or (string.find(low, "spawning", 1, true) ~= nil)
-							if not hasWaveWord then
-								for _, w in ipairs(MIDWAVE_VN_WORDS) do
-									if string.find(low, w, 1, true) then
-										hasWaveWord = true
-										break
-									end
-								end
-							end
-							local hasFinalWord = (string.find(low, "all wave", 1, true) ~= nil)
-								or (string.find(low, "final", 1, true) ~= nil)
-								or (string.find(low, "lobby", 1, true) ~= nil)
-								or (string.find(low, "island", 1, true) ~= nil)
-								or (string.find(low, "victory", 1, true) ~= nil)
-								or (string.find(low, "back to", 1, true) ~= nil)
-								or (string.find(low, "reward", 1, true) ~= nil)
-								or (string.find(low, "complete", 1, true) ~= nil)
-							if not hasFinalWord then
-								for _, w in ipairs(FINAL_VN_WORDS) do
-									if string.find(low, w, 1, true) then
-										hasFinalWord = true
-										break
-									end
-								end
-							end
-							local isMidWave = hasWaveWord and not hasFinalWord
-							if not isMidWave then
-								for _, pat in ipairs(VICTORY_PATTERNS) do
-									if string.find(low, pat, 1, true) then
-										return true, pat
-									end
+					local rawText = tostring(child.Text or "")
+					if rawText ~= "" and #rawText <= 120 then
+						local low = string.lower(rawText)
+						local isMidWave = (string.find(low, "wave%s*%d+") ~= nil or string.find(low, "floor%s*%d+") ~= nil)
+							and string.find(low, "all wave", 1, true) == nil
+							and string.find(low, "final", 1, true) == nil
+						if not isMidWave then
+							for _, pat in ipairs(VICTORY_PATTERNS) do
+								if string.find(low, pat, 1, true) then
+									return true, pat
 								end
 							end
 						end
@@ -2597,7 +3064,7 @@ function RaidController.DetectRaidComplete(player)
 	end
 
 	for _, gui in ipairs(pGui:GetChildren()) do
-		if gui:IsA("ScreenGui") and gui.Enabled and not isIgnoredVictoryGui(gui.Name) then
+		if gui:IsA("ScreenGui") and gui.Name ~= "NavControllerGui" and gui.Enabled then
 			local hit, pat = scanVisible(gui)
 			if hit then
 				return true, pat
@@ -2745,14 +3212,6 @@ function RaidController.Step(nav, dt, character, root)
 		TeleportManager.Cancel()
 		HitboxExpander.RestoreAll()
 		state.LowHpRetreating = false
-		state.OutOfArenaSince = 0
-		state.PendingExitAt = 0
-		state.ExitPrepared = false
-		state.ExitingRaid = false
-		state.ExitAttempts = 0
-		state.ExitGiveUp = false
-		state.ExitHoldCFrame = nil
-		state.ExitConfirmedSince = 0
 		state.Status = "DEAD (Waiting End)"
 		state.CurrentTarget = nil
 		state.CurrentTargetName = "none"
@@ -2765,56 +3224,10 @@ function RaidController.Step(nav, dt, character, root)
 		hum.Sit = false
 	end
 
-	local nowStep = os.clock()
-	local rawInArena = RaidController.IsInDungeonArena(root)
-	local inArena = rawInArena
-
-	if state.InArena and state.ExitingRaid then
-		if not rawInArena then
-			if state.ExitConfirmedSince == 0 then
-				state.ExitConfirmedSince = nowStep
-			end
-			local confirmElapsed = nowStep - state.ExitConfirmedSince
-			if confirmElapsed < 0.85 then
-				nav:RestoreCollisions()
-				HitboxExpander.RestoreAll()
-				state.Status = string.format("CONFIRM PORTAL (%.2fs)", math.max(0, 0.85 - confirmElapsed))
-				return
-			end
-		else
-			state.ExitConfirmedSince = 0
-		end
-	elseif state.InArena and not rawInArena then
-		state.ExitConfirmedSince = 0
-		local lobbyCfCheck = RaidController.GetLobbyTarget()
-		local nearPortal = (lobbyCfCheck.Position - root.Position).Magnitude <= 800
-		if not nearPortal then
-			if state.OutOfArenaSince == 0 then
-				state.OutOfArenaSince = nowStep
-			end
-			if (nowStep - state.OutOfArenaSince) < 0.65 then
-				inArena = true
-			end
-		end
-	else
-		state.OutOfArenaSince = 0
-		state.ExitConfirmedSince = 0
-	end
+	local inArena = RaidController.IsInDungeonArena(root)
 
 	if not state.InArena and inArena then
-		RaidController.DestroyPortalSafetyPad()
-		state.ArenaEnteredAt = nowStep
-		state.OutOfArenaSince = 0
 		state.LowHpRetreating = false
-		state.PendingExitAt = 0
-		state.ExitPrepared = false
-		state.ExitingRaid = false
-		state.ExitAttempts = 0
-		state.NextExitTpAt = 0
-		state.ExitGiveUp = false
-		state.ExitHoldCFrame = nil
-		state.ExitConfirmedSince = 0
-		state.NextPortalNudgeAt = 0
 		state.NextVoteAt = 0
 		state.Voting = false
 		state.ForcePortalUntil = 0
@@ -2829,20 +3242,8 @@ function RaidController.Step(nav, dt, character, root)
 		if won then
 			state.CompletedCount = state.CompletedCount + 1
 		end
-		local delay = tonumber(cfg.PostRaidTpDelay) or 0
-		local alreadyWaited = state.ExitingRaid == true
-		local remain = alreadyWaited and 0 or ((state.PendingExitAt > nowStep) and (state.PendingExitAt - nowStep) or delay)
 		state.InArena = false
-		state.OutOfArenaSince = 0
 		state.LowHpRetreating = false
-		state.PendingExitAt = 0
-		state.ExitPrepared = false
-		state.ExitingRaid = false
-		state.ExitAttempts = 0
-		state.NextExitTpAt = 0
-		state.ExitGiveUp = false
-		state.ExitHoldCFrame = nil
-		state.ExitConfirmedSince = 0
 		state.DiedThisRun = false
 		state.SawEnemiesThisRun = false
 		state.LastArenaAnchor = nil
@@ -2854,77 +3255,45 @@ function RaidController.Step(nav, dt, character, root)
 		state.NextTpAt = 0
 		state.NextVoteAt = 0
 		state.VoteCount = 0
-		state.NextPortalNudgeAt = nowStep + 1.5
-		state.LobbyCooldownUntil = nowStep + remain
-		state.ForcePortalUntil = 0
+		state.LobbyCooldownUntil = os.clock() + 0.25
 		HitboxExpander.RestoreAll()
 		nav:RestoreCollisions()
-		state.Status = (remain > 0.05) and string.format("POST-RAID TP (%.2fs)", remain) or "WIN -> PORTAL"
+		state.Status = won and "WIN -> PORTAL" or "LOBBY -> PORTAL"
 		return
 	end
 	state.InArena = inArena
 
 	if not inArena then
 		state.LowHpRetreating = false
-		state.OutOfArenaSince = 0
-		state.PendingExitAt = 0
-		state.ExitPrepared = false
-		state.ExitingRaid = false
-		state.ExitAttempts = 0
-		state.ExitGiveUp = false
-		state.ExitHoldCFrame = nil
-		state.ExitConfirmedSince = 0
 		state.CurrentTarget = nil
 		state.CurrentTargetName = "none"
 		state.HitCurrentTarget = false
 		state.ArenaMobCount = 0
 		HitboxExpander.RestoreAll()
-		nav:RestoreCollisions()
 
-		local nowLobby = os.clock()
-		if nowLobby < state.LobbyCooldownUntil then
-			state.Status = string.format("POST-RAID TP (%.2fs)", math.max(0, state.LobbyCooldownUntil - nowLobby))
+		if os.clock() < state.LobbyCooldownUntil then
+			nav:RestoreCollisions()
+			state.Status = "LOBBY (Wait Reset)"
 			return
 		end
 
 		local lobbyCf, lobbyLabel = RaidController.GetLobbyTarget()
-		local standCf, foundFloor, floorY = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
-		local dx = lobbyCf.Position.X - root.Position.X
-		local dz = lobbyCf.Position.Z - root.Position.Z
-		local horizDist = math.sqrt(dx * dx + dz * dz)
-		local dy = root.Position.Y - lobbyCf.Position.Y
-		local arrivalRadius = math.max(cfg.LobbyArrivalDist or 8, 10)
-		local isUnderground = (root.Position.Y < (floorY - 1.5)) or (dy < -6)
-		local atPortal = (horizDist <= arrivalRadius) and (not isUnderground) and (dy <= 45)
-
-		if hum.PlatformStand then
-			hum.PlatformStand = false
-		end
-		local hState = hum:GetState()
-		if hState == Enum.HumanoidStateType.FallingDown or hState == Enum.HumanoidStateType.Ragdoll or hState == Enum.HumanoidStateType.Physics then
-			pcall(hum.ChangeState, hum, Enum.HumanoidStateType.GettingUp)
-		end
-
-		if not atPortal then
-			state.Status = isUnderground and "FIX UNDERGROUND -> PORTAL" or ("INSTANT TP -> " .. lobbyLabel)
-			local tpLimit = isUnderground and state.NextUndergroundLiftAt or state.NextTpAt
-			if nowLobby >= tpLimit then
-				state.NextTpAt = nowLobby + 0.55
-				state.NextUndergroundLiftAt = nowLobby + 0.85
-				TeleportManager.InstantToCFrame(root, standCf, lobbyLabel)
-				state.NextPortalNudgeAt = nowLobby + 1.5
+		local distToLobby = (lobbyCf.Position - root.Position).Magnitude
+		if distToLobby > cfg.LobbyArrivalDist then
+			state.Status = "INSTANT TP -> " .. lobbyLabel
+			local now = os.clock()
+			local tpCd = (now < state.ForcePortalUntil) and 0.08 or 0.3
+			if now >= state.NextTpAt then
+				state.NextTpAt = now + tpCd
+				TeleportManager.InstantToCFrame(root, lobbyCf, lobbyLabel)
 			end
 			return
 		else
-			if nowLobby >= state.NextPortalNudgeAt then
-				state.NextPortalNudgeAt = nowLobby + 2.5
-				state.PortalNudgeDir = -state.PortalNudgeDir
-				local nudgePos = Vector3.new(
-					lobbyCf.Position.X + state.PortalNudgeDir * 2.2,
-					root.Position.Y,
-					lobbyCf.Position.Z
-				)
-				pcall(hum.MoveTo, hum, nudgePos)
+			nav:RestoreCollisions()
+			if root.Position.Y < (lobbyCf.Position.Y - 4) then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = lobbyCf
 			end
 
 			RaidController.TryVoteDifficulty()
@@ -2959,13 +3328,6 @@ function RaidController.Step(nav, dt, character, root)
 	if #mobs > 0 then
 		local now = os.clock()
 		state.SawEnemiesThisRun = true
-		state.PendingExitAt = 0
-		state.ExitPrepared = false
-		state.ExitingRaid = false
-		state.ExitAttempts = 0
-		state.ExitGiveUp = false
-		state.ExitHoldCFrame = nil
-		state.ExitConfirmedSince = 0
 
 		local hoverY = isSafeHover and safeY or nav.Config.HeightOffset
 
@@ -3110,115 +3472,48 @@ function RaidController.Step(nav, dt, character, root)
 			RaidController.TryVoteDifficulty()
 			state.Status = "ARENA (Voting: " .. cfg.Difficulty .. ")"
 		else
+			local shouldEarlyExit = false
 			local now = os.clock()
-			local lobbyCf, lobbyLabel = RaidController.GetLobbyTarget()
-
-			if state.ExitingRaid then
-				if not state.ExitGiveUp and now >= state.NextExitTpAt then
-					if state.ExitAttempts >= 10 then
-						state.ExitGiveUp = true
-						state.Status = "WAIT GAME TP"
-					else
-						state.ExitAttempts = state.ExitAttempts + 1
-						state.NextExitTpAt = now + 0.35
-						nav:RestoreCollisions()
-						local standCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
-						TeleportManager.InstantToCFrame(root, standCf, lobbyLabel)
-						state.Status = string.format("WIN -> PORTAL (%d/10)", state.ExitAttempts)
-						return
-					end
+			if (now - state.LastWinScan) >= 0.6 then
+				state.LastWinScan = now
+				if RaidController.DetectRaidComplete(nav.LocalPlayer) then
+					shouldEarlyExit = true
 				end
+			end
 
-				if state.ExitGiveUp and state.ExitHoldCFrame then
-					root.AssemblyLinearVelocity = Vector3.zero
-					root.AssemblyAngularVelocity = Vector3.zero
-					root.CFrame = state.ExitHoldCFrame
-				end
-				state.Status = state.ExitGiveUp
-					and "WAIT GAME TP"
-					or string.format("WIN -> PORTAL (%d/10)", state.ExitAttempts)
+			if shouldEarlyExit then
+				state.CompletedCount = state.CompletedCount + 1
+				state.InArena = false
+				state.LowHpRetreating = false
+				state.DiedThisRun = false
+				state.SawEnemiesThisRun = false
+				state.LastArenaAnchor = nil
+				state.CachedArenaFolder = nil
+				state.CurrentTarget = nil
+				state.HitCurrentTarget = false
+				state.HopIndex = 1
+				state.HopTimer = 0
+				state.VoteCount = 0
+				state.NextVoteAt = 0
+				state.NextTpAt = 0
+				state.LobbyCooldownUntil = 0
+				state.ForcePortalUntil = os.clock() + 12
+				HitboxExpander.RestoreAll()
+				nav:RestoreCollisions()
+
+				local lobbyCf, lobbyLabel = RaidController.GetLobbyTarget()
+				TeleportManager.InstantToCFrame(root, lobbyCf, lobbyLabel)
+				state.Status = "WIN -> INSTANT PORTAL"
 				return
 			end
 
-			if state.PendingExitAt == 0 and (now - state.ArenaEnteredAt) >= 4.0 and (now - state.LastWinScan) >= 0.25 then
-				state.LastWinScan = now
-				if RaidController.DetectRaidComplete(nav.LocalPlayer) then
-					local delay = tonumber(cfg.PostRaidTpDelay) or 0
-					if delay <= 0 then
-						state.LastArenaScan = 0
-						local verifyMobs = RaidController.GetArenaMobs(nav, root)
-						if #verifyMobs == 0 then
-							state.PendingExitAt = 0
-							state.ExitPrepared = false
-							state.ExitingRaid = true
-							state.ExitAttempts = 1
-							state.ExitGiveUp = false
-							state.ExitConfirmedSince = 0
-							state.NextExitTpAt = now + 0.30
-							state.ExitHoldCFrame = root.CFrame
-							nav:RestoreCollisions()
-							local standCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
-							TeleportManager.InstantToCFrame(root, standCf, lobbyLabel)
-							state.Status = "WIN -> PORTAL (1/10)"
-							return
-						end
-					else
-						state.PendingExitAt = now + delay
-						state.ExitPrepared = false
-					end
-				end
-			end
-
-			if state.PendingExitAt > 0 then
-				local remainExit = state.PendingExitAt - now
-				if not state.ExitPrepared and remainExit <= 0.25 then
-					state.ExitPrepared = true
-					local prepCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
-					notifyTeleportPrepare(prepCf.Position)
-				end
-
-				if remainExit <= 0 then
-					state.LastArenaScan = 0
-					local verifyMobs = RaidController.GetArenaMobs(nav, root)
-					if #verifyMobs == 0 then
-						state.PendingExitAt = 0
-						state.ExitPrepared = false
-						state.ExitingRaid = true
-						state.ExitAttempts = 1
-						state.ExitGiveUp = false
-						state.ExitConfirmedSince = 0
-						state.NextExitTpAt = now + 0.30
-						state.ExitHoldCFrame = root.CFrame
-						nav:RestoreCollisions()
-						local standCf = RaidController.ComputePortalStandCFrame(character, root, lobbyCf)
-						TeleportManager.InstantToCFrame(root, standCf, lobbyLabel)
-						state.Status = "WIN -> PORTAL (1/10)"
-						return
-					else
-						state.PendingExitAt = 0
-						state.ExitPrepared = false
-						state.Status = "WAITING_WAVE / FLOOR"
-					end
-				else
-					state.Status = string.format("WIN -> TP (%.2fs)", math.max(0, remainExit))
-				end
-			else
-				state.Status = state.LowHpRetreating
-					and string.format("HEAL WAIT %d%% (Safe %d)", math.floor(hpRatio * 100 + 0.5), safeY)
-					or "WAITING_WAVE / FLOOR"
-			end
+			state.Status = state.LowHpRetreating
+				and string.format("HEAL WAIT %d%% (Safe %d)", math.floor(hpRatio * 100 + 0.5), safeY)
+				or "WAITING_WAVE / FLOOR"
 		end
 
 		if not state.LastArenaAnchor then
-			local anchorPos = root.Position
-			local rParams = RaycastParams.new()
-			rParams.FilterType = Enum.RaycastFilterType.Exclude
-			rParams.FilterDescendantsInstances = { character }
-			local rok, rRes = pcall(workspace.Raycast, workspace, root.Position + Vector3.new(0, 4, 0), Vector3.new(0, -250, 0), rParams)
-			if rok and rRes and rRes.Position then
-				anchorPos = rRes.Position
-			end
-			state.LastArenaAnchor = anchorPos
+			state.LastArenaAnchor = root.Position
 		end
 
 		local safeGoal = CFrame.new(state.LastArenaAnchor)
@@ -3238,16 +3533,54 @@ function RaidController.Step(nav, dt, character, root)
 end
 
 -- ============================================================================
--- MODULE 7.2: BossController (v5.37 - Auto Farm 7 Target Bosses + Instant Boss TP)
+-- MODULE 7.2: BossController (v5.53 - Raw Sea Timer + Hydra + Auto SeaMonster & Bar Radar)
 -- ============================================================================
 local BOSS_TARGETS = {
-	{ Name = "Depth King", Keys = { "depthking" } },
-	{ Name = "Drakenfyr, the Inferno King", Keys = { "drakenfyrtheinfernoking", "drakenfyr" } },
-	{ Name = "Abyssal Tyrant", Keys = { "abyssaltyrant" } },
-	{ Name = "Chaos Kraken", Keys = { "chaoskraken" } },
-	{ Name = "Deepsea Crusher", Keys = { "deepseacrusher" } },
-	{ Name = "Serpent", Keys = { "serpent" } },
-	{ Name = "Jack o' Lantern", Keys = { "jackolantern", "jackolatern" } },
+	{ Name = "Depth King", Keys = { "depthking", "ancientturtle" } },
+	{ Name = "Drakenfyr, the Inferno King", Keys = { "drakenfyrtheinfernoking", "drakenfyr", "infernoking", "3rddragon", "thirddragon", "draken" } },
+	{ Name = "Abyssal Tyrant", Keys = { "abyssaltyrant", "tyrant" } },
+	{ Name = "Chaos Kraken", Keys = { "chaoskraken", "krakententacle", "tentacle", "kraken" } },
+	{ Name = "Deepsea Crusher", Keys = { "deepseacrusher", "deepseacrab", "giantcrab", "seacrab", "crusher" } },
+	{ Name = "Serpent", Keys = { "serpent", "seaking", "seabeast" } },
+	{ Name = "Hydra", Keys = { "hydra" } },
+	{ Name = "Jack o' Lantern", Keys = { "jackolantern", "jackolatern", "jacklantern", "misterpumpkin" } },
+	{ Name = "Chaos Crab", Keys = { "chaoscrab" } },
+}
+
+local BOSS_NAME_EXCLUDE = {
+	"forger",
+	"summon",
+	"lore",
+	"quest",
+	"codex",
+	"test",
+	"dummy",
+	"fortress",
+	"voyager",
+	"mask",
+	"galleon",
+	"smasher",
+	"fang",
+	"scepter",
+	"hydrahead",
+	"puzzle",
+	"picture",
+	"board",
+}
+
+local BOSS_IGNORED_FOLDERS = {
+	map = true,
+	effects = true,
+	effect = true,
+	ignore = true,
+	islands = true,
+	island = true,
+	allnpc = true,
+	npc = true,
+	playercharacters = true,
+	lighting = true,
+	terrain = true,
+	camera = true,
 }
 
 local HOP_VISITED_FILE = "ZxT_VisitedServers_v1.json"
@@ -3258,6 +3591,7 @@ local BossController = {
 	Config = {
 		Enabled = false,
 		AutoServerHop = false,
+		HoldSoonMinutes = 5,
 		HopWaitSec = 7,
 		PostKillGraceSec = 5,
 		HitboxSize = 30,
@@ -3268,7 +3602,9 @@ local BossController = {
 			["Chaos Kraken"] = true,
 			["Deepsea Crusher"] = true,
 			["Serpent"] = true,
+			["Hydra"] = true,
 			["Jack o' Lantern"] = true,
+			["Chaos Crab"] = false,
 		},
 	},
 	State = {
@@ -3276,18 +3612,27 @@ local BossController = {
 		CurrentTarget = nil,
 		CurrentTargetName = "none",
 		CurrentTargetRoot = nil,
+		CurrentTargetWasInWorkspace = false,
 		LiveCount = 0,
 		KilledCount = 0,
 		LiveMap = {},
 		LastScanAt = -10,
 		LastBroadScanAt = -10,
+		LastPickerAutoScan = -10,
 		CachedBosses = {},
+		AllLiveModels = {},
+		DiscoveredContainers = {},
 		LastBossPos = nil,
 		SafeSeaHoverPos = nil,
 		LastPrepareAt = 0,
 		RefreshPickerFn = nil,
 		NoBossSince = 0,
 		MidWaitScanned = false,
+		PreHopScanned = false,
+		HoldZeroSince = 0,
+		LastTimerReadAt = -10,
+		CachedTimerInfo = nil,
+		SeaTimerAttrName = nil,
 		PostKillWaitUntil = 0,
 		Hopping = false,
 		HopStartedAt = 0,
@@ -3309,11 +3654,155 @@ function BossController.GetSelectedCount()
 	return n
 end
 
+local REGION_SHORT_MAP = {
+	["united states"] = "US",
+	["singapore"] = "SG",
+	["germany"] = "DE",
+	["united kingdom"] = "UK",
+	["japan"] = "JP",
+	["netherlands"] = "NL",
+	["france"] = "FR",
+	["australia"] = "AU",
+	["india"] = "IN",
+	["brazil"] = "BR",
+	["hong kong"] = "HK",
+	["south korea"] = "KR",
+	["canada"] = "CA",
+}
+
+local function parseTimerSeconds(raw)
+	if type(raw) == "number" then
+		return math.max(0, math.floor(raw))
+	end
+	if type(raw) ~= "string" then
+		return nil
+	end
+	local h, m, s = string.match(raw, "(%d+)%s*:%s*(%d+)%s*:%s*(%d+)")
+	if h and m and s then
+		return tonumber(h) * 3600 + tonumber(m) * 60 + tonumber(s)
+	end
+	local m2, s2 = string.match(raw, "(%d+)%s*:%s*(%d+)")
+	if m2 and s2 then
+		return tonumber(m2) * 60 + tonumber(s2)
+	end
+	return nil
+end
+
+local function formatCompactTimer(sec)
+	if type(sec) ~= "number" then
+		return "--:--"
+	end
+	sec = math.max(0, math.floor(sec))
+	local h = math.floor(sec / 3600)
+	local m = math.floor((sec % 3600) / 60)
+	local s = sec % 60
+	if h > 0 then
+		return string.format("%02d:%02d:%02d", h, m, s)
+	end
+	return string.format("%02d:%02d", m, s)
+end
+
+local function readShortServerRegion()
+	local regObj = ReplicatedStorage:FindFirstChild("ServerRegion")
+	if not regObj or not regObj:IsA("ValueBase") then
+		return ""
+	end
+	local raw = tostring(regObj.Value or "")
+	local cleaned = trimStr(string.gsub(raw, "^[Rr]egion%s*:%s*", ""))
+	if cleaned == "" then
+		return ""
+	end
+	local short = REGION_SHORT_MAP[string.lower(cleaned)]
+	if short then
+		return " [" .. short .. "]"
+	end
+	if #cleaned > 10 then
+		cleaned = string.sub(cleaned, 1, 10)
+	end
+	return " [" .. cleaned .. "]"
+end
+
+function BossController.ReadBossTimers(force)
+	local st = BossController.State
+	local now = os.clock()
+	if not force and st.CachedTimerInfo and (now - (st.LastTimerReadAt or -10)) < 0.25 then
+		return st.CachedTimerInfo
+	end
+	st.LastTimerReadAt = now
+
+	local seaRaw = nil
+	if st.SeaTimerAttrName then
+		seaRaw = ReplicatedStorage:GetAttribute(st.SeaTimerAttrName)
+	end
+	if seaRaw == nil or seaRaw == "" then
+		seaRaw = ReplicatedStorage:GetAttribute("ThirdSeaMonsterSpawnText")
+		if seaRaw ~= nil and seaRaw ~= "" then
+			st.SeaTimerAttrName = "ThirdSeaMonsterSpawnText"
+		else
+			for k, v in pairs(ReplicatedStorage:GetAttributes()) do
+				local low = string.lower(tostring(k))
+				if (string.find(low, "seamonster", 1, true) or string.find(low, "seaboss", 1, true))
+					and string.find(low, "spawn", 1, true)
+				then
+					st.SeaTimerAttrName = k
+					seaRaw = v
+					break
+				end
+			end
+		end
+	end
+
+	local eventRaw = nil
+	local tlObj = ReplicatedStorage:FindFirstChild("TimeLeft")
+	if tlObj and tlObj:IsA("ValueBase") then
+		eventRaw = tlObj.Value
+	end
+
+	local seaSec = parseTimerSeconds(seaRaw)
+	local eventSec = parseTimerSeconds(eventRaw)
+
+	local function formatTimerOrRaw(sec, raw)
+		if type(sec) == "number" then
+			return formatCompactTimer(sec), (sec == 0)
+		end
+		if type(raw) == "string" then
+			local cleaned = trimStr(raw)
+			if cleaned ~= "" then
+				if #cleaned > 20 then
+					cleaned = string.sub(cleaned, 1, 20)
+				end
+				return cleaned, true
+			end
+		end
+		return "--:--", false
+	end
+
+	local seaText, seaSpawned = formatTimerOrRaw(seaSec, seaRaw)
+	local eventText, eventSpawned = formatTimerOrRaw(eventSec, eventRaw)
+
+	local info = {
+		SeaSec = seaSec,
+		SeaText = seaText,
+		SeaIsSpawned = seaSpawned,
+		EventSec = eventSec,
+		EventText = eventText,
+		EventIsSpawned = eventSpawned,
+		RegionTag = readShortServerRegion(),
+	}
+	st.CachedTimerInfo = info
+	return info
+end
+
 function BossController.MatchBossDef(modelName)
 	local clean = string.gsub(tostring(modelName or ""), "%s*%[.-%]", "")
 	local norm = normalizeKey(clean)
 	if norm == "" then
 		return nil
+	end
+	for _, ex in ipairs(BOSS_NAME_EXCLUDE) do
+		if string.find(norm, ex, 1, true) then
+			return nil
+		end
 	end
 	for _, def in ipairs(BOSS_TARGETS) do
 		for _, key in ipairs(def.Keys) do
@@ -3327,47 +3816,67 @@ end
 
 function BossController.InspectBossModel(nav, model)
 	if not model or not model.Parent or not model:IsA("Model") then
-		return false, nil, nil
+		return false, nil, nil, false
 	end
 	if model == nav.LocalPlayer.Character or Players:GetPlayerFromCharacter(model) then
-		return false, nil, nil
+		return false, nil, nil, false
 	end
 
-	local hum = model:FindFirstChildOfClass("Humanoid")
+	local inWorkspace = model:IsDescendantOf(workspace)
+	local chestFolder = ReplicatedStorage:FindFirstChild("Chest")
+	if not inWorkspace and chestFolder and model:IsDescendantOf(chestFolder) then
+		return false, nil, nil, false
+	end
+
+	local hum = model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildWhichIsA("Humanoid", true)
 	if hum then
 		if hum.Health <= 0 then
-			return false, nil, nil
+			return false, nil, nil, inWorkspace
 		end
 	else
 		local hpAttr = model:GetAttribute("Health") or model:GetAttribute("HP")
 		if type(hpAttr) == "number" and hpAttr <= 0 then
-			return false, nil, nil
+			return false, nil, nil, inWorkspace
 		end
 		local hpObj = model:FindFirstChild("Health") or model:FindFirstChild("HP")
 		if hpObj and (hpObj:IsA("NumberValue") or hpObj:IsA("IntValue")) and hpObj.Value <= 0 then
-			return false, nil, nil
+			return false, nil, nil, inWorkspace
 		end
 	end
 
 	local bRoot = model:FindFirstChild("HumanoidRootPart")
 		or model.PrimaryPart
+		or model:FindFirstChild("HumanoidRootPart", true)
 		or model:FindFirstChild("UpperTorso")
 		or model:FindFirstChild("Torso")
 		or model:FindFirstChild("Head")
 		or model:FindFirstChild("RootPart")
+		or model:FindFirstChild("Root")
 		or model:FindFirstChild("Hitbox")
 		or model:FindFirstChildWhichIsA("BasePart")
+		or model:FindFirstChildWhichIsA("BasePart", true)
 
-	if bRoot and bRoot:IsA("BasePart") then
-		return true, bRoot, bRoot.Position
+	local minMag = inWorkspace and 5 or 25
+
+	if bRoot and bRoot:IsA("BasePart") and bRoot.Position.Magnitude > minMag then
+		if inWorkspace then
+			return true, bRoot, bRoot.Position, true
+		else
+			return true, nil, bRoot.Position, false
+		end
 	end
 
 	local ok, piv = pcall(model.GetPivot, model)
-	if ok and typeof(piv) == "CFrame" and piv.Position.Magnitude > 5 then
-		return true, nil, piv.Position
+	if ok and typeof(piv) == "CFrame" and piv.Position.Magnitude > minMag then
+		return true, nil, piv.Position, inWorkspace
 	end
 
-	return false, nil, nil
+	local okBox, boxCf = pcall(model.GetBoundingBox, model)
+	if okBox and typeof(boxCf) == "CFrame" and boxCf.Position.Magnitude > minMag then
+		return true, nil, boxCf.Position, inWorkspace
+	end
+
+	return false, nil, nil, inWorkspace
 end
 
 function BossController.NeedsHover()
@@ -3398,11 +3907,12 @@ function BossController.ScanBosses(nav, root, forceRefresh)
 	if not forceRefresh and (now - state.LastScanAt) < 0.35 then
 		local stillAlive = {}
 		for _, entry in ipairs(state.CachedBosses) do
-			if BossController.Config.Selected[entry.Def.Name] then
-				local okAlive, bRoot, bPos = BossController.InspectBossModel(nav, entry.Model)
+			if entry.Def.AutoSea or BossController.Config.Selected[entry.Def.Name] then
+				local okAlive, bRoot, bPos, inWs = BossController.InspectBossModel(nav, entry.Model)
 				if okAlive and bPos then
 					entry.Root = bRoot
 					entry.Pos = bPos
+					entry.InWorkspace = inWs
 					entry.Dist = root and (bPos - root.Position).Magnitude or 0
 					table.insert(stillAlive, entry)
 				end
@@ -3416,6 +3926,7 @@ function BossController.ScanBosses(nav, root, forceRefresh)
 	state.LastScanAt = now
 	local liveMap = {}
 	local found = {}
+	local allLive = {}
 	local seen = {}
 
 	local function matchModelDef(model)
@@ -3423,89 +3934,163 @@ function BossController.ScanBosses(nav, root, forceRefresh)
 		if def then
 			return def
 		end
-		local hum = model:FindFirstChildOfClass("Humanoid")
+		local hum = model:FindFirstChildOfClass("Humanoid") or model:FindFirstChildWhichIsA("Humanoid", true)
 		if hum and type(hum.DisplayName) == "string" and hum.DisplayName ~= "" then
 			def = BossController.MatchBossDef(hum.DisplayName)
 			if def then
 				return def
 			end
 		end
-		local dispAttr = model:GetAttribute("DisplayName") or model:GetAttribute("BossName")
+		local dispAttr = model:GetAttribute("DisplayName") or model:GetAttribute("BossName") or model:GetAttribute("MobName")
 		if type(dispAttr) == "string" and dispAttr ~= "" then
 			def = BossController.MatchBossDef(dispAttr)
 			if def then
 				return def
 			end
 		end
+		if hum then
+			local head = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart")
+			if head then
+				local bb = head:FindFirstChildOfClass("BillboardGui")
+				if bb then
+					for _, sub in ipairs(bb:GetDescendants()) do
+						if sub:IsA("TextLabel") and sub.Text ~= "" then
+							def = BossController.MatchBossDef(sub.Text)
+							if def then
+								return def
+							end
+						end
+					end
+				end
+			end
+		end
 		return nil
 	end
 
-	local function tryModel(model)
+	local function rememberContainer(model)
+		local cur = model.Parent
+		while cur and cur.Parent and cur.Parent ~= workspace and cur.Parent ~= ReplicatedStorage do
+			cur = cur.Parent
+		end
+		if cur and (cur.Parent == workspace or cur.Parent == ReplicatedStorage) then
+			state.DiscoveredContainers[cur] = true
+		end
+	end
+
+	local seaMonsterFolder = workspace:FindFirstChild("SeaMonster")
+	local ghostMonsterFolder = workspace:FindFirstChild("GhostMonster")
+
+	local function isInsideSeaFolder(inst)
+		return (seaMonsterFolder ~= nil and inst:IsDescendantOf(seaMonsterFolder))
+			or (ghostMonsterFolder ~= nil and inst:IsDescendantOf(ghostMonsterFolder))
+	end
+
+	local function tryModel(model, forceSeaFallback)
 		if seen[model] or not model:IsA("Model") then
 			return false
 		end
 		seen[model] = true
 		local def = matchModelDef(model)
+		local isAutoSea = false
+		if not def then
+			if (forceSeaFallback or isInsideSeaFolder(model)) then
+				-- Any alive combat model spawned inside SeaMonster / GhostMonster is a Sea Boss
+				local hasHum = (model:FindFirstChildOfClass("Humanoid") ~= nil) or (model:FindFirstChildWhichIsA("Humanoid", true) ~= nil)
+				local hasHp = (model:GetAttribute("Health") ~= nil) or (model:FindFirstChild("Health") ~= nil) or (model:FindFirstChild("HP") ~= nil)
+				if hasHum or hasHp then
+					-- Check if SeaMonster model is Crab -> map to Deepsea Crusher if not Chaos Crab
+					local normM = normalizeKey(model.Name)
+					if string.find(normM, "crab", 1, true) and not string.find(normM, "chaos", 1, true) then
+						def = BOSS_TARGETS[5]
+					else
+						def = { Name = model.Name, AutoSea = true }
+						isAutoSea = true
+					end
+				end
+			end
+		end
 		if not def then
 			return false
 		end
-		local okAlive, bRoot, bPos = BossController.InspectBossModel(nav, model)
+		local okAlive, bRoot, bPos, inWs = BossController.InspectBossModel(nav, model)
 		if okAlive and bPos then
+			rememberContainer(model)
 			liveMap[def.Name] = true
-			if BossController.Config.Selected[def.Name] then
-				local dist = root and (bPos - root.Position).Magnitude or 0
-				table.insert(found, {
-					Model = model,
-					Def = def,
-					Root = bRoot,
-					Pos = bPos,
-					Dist = dist,
-					Alive = true,
-				})
+			local dist = root and (bPos - root.Position).Magnitude or 0
+			local entry = {
+				Model = model,
+				Def = def,
+				Root = bRoot,
+				Pos = bPos,
+				Dist = dist,
+				InWorkspace = inWs,
+				Alive = true,
+			}
+			table.insert(allLive, entry)
+			if (isAutoSea and BossController.GetSelectedCount() > 0) or BossController.Config.Selected[def.Name] then
+				table.insert(found, entry)
 			end
 		end
 		return true
 	end
 
-	local function scanContainer(container, depth)
-		if not container or not container.Parent or depth > 4 then
+	local function scanContainer(container, depth, forceSeaFallback)
+		if not container or not container.Parent or depth > 5 then
 			return
 		end
 		for _, obj in ipairs(container:GetChildren()) do
 			if obj:IsA("Model") then
-				local matched = tryModel(obj)
-				if not matched and depth < 4 and not Players:GetPlayerFromCharacter(obj) and not obj:FindFirstChildOfClass("Humanoid") then
-					scanContainer(obj, depth + 1)
+				local matched = tryModel(obj, forceSeaFallback)
+				if not matched and depth < 5 and not Players:GetPlayerFromCharacter(obj) and not obj:FindFirstChildOfClass("Humanoid") then
+					scanContainer(obj, depth + 1, forceSeaFallback)
 				end
 			elseif obj:IsA("Folder") then
 				local low = string.lower(obj.Name)
-				if not IGNORED_WORKSPACE_FOLDERS[low] then
-					scanContainer(obj, depth + 1)
+				if not BOSS_IGNORED_FOLDERS[low] then
+					scanContainer(obj, depth + 1, forceSeaFallback)
 				end
 			end
 		end
 	end
 
-	local bossFolders = {
-		workspace:FindFirstChild("Monster"),
-		workspace:FindFirstChild("MOB"),
-		workspace:FindFirstChild("SeaMonster"),
-		workspace:FindFirstChild("GhostMonster"),
-		workspace:FindFirstChild("Boss"),
-		workspace:FindFirstChild("Bosses"),
-		workspace:FindFirstChild("WorldBoss"),
-		workspace:FindFirstChild("RaidBoss"),
-		workspace:FindFirstChild("EventBoss"),
-		workspace:FindFirstChild("SeaBoss"),
-		workspace:FindFirstChild("Events"),
-		workspace:FindFirstChild("SeaEvents"),
-		workspace:FindFirstChild("Halloween"),
-		workspace:FindFirstChild("Characters"),
-		workspace:FindFirstChild("Enemies"),
-		workspace:FindFirstChild("Entities"),
-		workspace:FindFirstChild("NPCs"),
-		nav.Config.WorkspaceFolder,
-	}
+	local bossFolders = {}
+	local function addScanFolder(inst)
+		if inst and inst.Parent then
+			table.insert(bossFolders, inst)
+		end
+	end
+
+	local monsterRoot = workspace:FindFirstChild("Monster")
+	if monsterRoot then
+		addScanFolder(monsterRoot:FindFirstChild("Boss"))
+		addScanFolder(monsterRoot:FindFirstChild("Mon"))
+		addScanFolder(monsterRoot)
+	end
+	for _, wName in ipairs({
+		"MOB", "SeaMonster", "GhostMonster", "Boss", "Bosses",
+		"WorldBoss", "RaidBoss", "EventBoss", "SeaBoss",
+		"Events", "SeaEvents", "Sea", "Halloween",
+		"Characters", "Enemies", "Entities", "NPCs",
+	}) do
+		addScanFolder(workspace:FindFirstChild(wName))
+	end
+	addScanFolder(nav.Config.WorkspaceFolder)
+
+	-- Distance-culled live bosses in ReplicatedStorage (never ReplicatedStorage.Chest or NPC)
+	for _, rName in ipairs({
+		"MOB", "Monster", "SeaMonster", "GhostMonster", "Boss",
+		"Bosses", "WorldBoss", "EventBoss", "SeaBoss", "SeaEvents",
+	}) do
+		addScanFolder(ReplicatedStorage:FindFirstChild(rName))
+	end
+	for container in pairs(state.DiscoveredContainers) do
+		if container and container.Parent then
+			table.insert(bossFolders, container)
+		else
+			state.DiscoveredContainers[container] = nil
+		end
+	end
+
 	local scannedFolders = {}
 	for _, folder in ipairs(bossFolders) do
 		if folder and folder.Parent and not scannedFolders[folder] then
@@ -3514,12 +4099,14 @@ function BossController.ScanBosses(nav, root, forceRefresh)
 		end
 	end
 
+	local didBroadScan = false
 	if forceRefresh or (now - state.LastBroadScanAt) >= 1.2 then
+		didBroadScan = true
 		state.LastBroadScanAt = now
 		for _, obj in ipairs(workspace:GetChildren()) do
 			if not scannedFolders[obj] then
 				local low = string.lower(obj.Name)
-				if not IGNORED_WORKSPACE_FOLDERS[low] then
+				if not BOSS_IGNORED_FOLDERS[low] then
 					if obj:IsA("Model") then
 						local matched = tryModel(obj)
 						if not matched and not Players:GetPlayerFromCharacter(obj) and not obj:FindFirstChildOfClass("Humanoid") then
@@ -3531,12 +4118,65 @@ function BossController.ScanBosses(nav, root, forceRefresh)
 				end
 			end
 		end
+		-- Lightweight depth 1-2 check inside Workspace.Island / Islands for event bosses spawned on temporary islands
+		for _, iName in ipairs({ "Island", "Islands" }) do
+			local iFolder = workspace:FindFirstChild(iName)
+			if iFolder then
+				for _, child in ipairs(iFolder:GetChildren()) do
+					if child:IsA("Model") then
+						if not tryModel(child) then
+							for _, sub in ipairs(child:GetChildren()) do
+								if sub:IsA("Model") then
+									tryModel(sub)
+								end
+							end
+						end
+					elseif child:IsA("Folder") then
+						for _, sub in ipairs(child:GetChildren()) do
+							if sub:IsA("Model") then
+								tryModel(sub)
+							end
+						end
+					end
+				end
+			end
+		end
+	end
+
+	-- Preserve previously discovered live bosses between broad-scan ticks so they never flicker out
+	if not didBroadScan and state.AllLiveModels then
+		for _, prevEntry in ipairs(state.AllLiveModels) do
+			if prevEntry.Model and not seen[prevEntry.Model] then
+				tryModel(prevEntry.Model)
+			end
+		end
+	end
+
+	-- Prefer real Workspace models over ReplicatedStorage streamed-out copies if the same boss appears in both
+	local wsDefs = {}
+	for _, entry in ipairs(found) do
+		if entry.InWorkspace then
+			wsDefs[entry.Def.Name] = true
+		end
+	end
+	if next(wsDefs) ~= nil then
+		local deduped = {}
+		for _, entry in ipairs(found) do
+			if entry.InWorkspace or not wsDefs[entry.Def.Name] then
+				table.insert(deduped, entry)
+			end
+		end
+		found = deduped
 	end
 
 	table.sort(found, function(a, b)
+		if a.InWorkspace ~= b.InWorkspace then
+			return a.InWorkspace == true
+		end
 		return a.Dist < b.Dist
 	end)
 
+	state.AllLiveModels = allLive
 	state.LiveMap = liveMap
 	state.CachedBosses = found
 	state.LiveCount = #found
@@ -3631,6 +4271,7 @@ function BossController.SaveHopResume(nav)
 			SavedAt = os.time(),
 			AutoBoss = true,
 			AutoServerHop = BossController.Config.AutoServerHop == true,
+			HoldSoonMinutes = BossController.Config.HoldSoonMinutes,
 			Selected = selectedCopy,
 			CycleAbilities = nav.Config.CycleAbilities == true,
 			AutoAuraA = nav.Config.AutoAuraA == true,
@@ -3691,6 +4332,9 @@ function BossController.TryResumeAfterHop(nav)
 		end
 	end
 	BossController.Config.AutoServerHop = saved.AutoServerHop == true
+	if type(saved.HoldSoonMinutes) == "number" then
+		BossController.Config.HoldSoonMinutes = math.floor(math.clamp(saved.HoldSoonMinutes, 0, 20) + 0.5)
+	end
 	nav.Config.CycleAbilities = saved.CycleAbilities == true
 	nav.Config.AutoAuraA = saved.AutoAuraA == true
 	nav.Config.AutoAuraB = saved.AutoAuraB == true
@@ -3911,6 +4555,7 @@ function BossController.Step(nav, dt, character, root)
 		state.Status = "DEAD (Respawning)"
 		state.CurrentTarget = nil
 		state.CurrentTargetRoot = nil
+		state.CurrentTargetWasInWorkspace = false
 		state.SafeSeaHoverPos = nil
 		return
 	end
@@ -3932,11 +4577,12 @@ function BossController.Step(nav, dt, character, root)
 		end
 		if not chosen then
 			local stillAlive = BossController.InspectBossModel(nav, prevModel)
-			if not stillAlive then
+			if not stillAlive and state.CurrentTargetWasInWorkspace then
 				state.KilledCount = state.KilledCount + 1
 				state.PostKillWaitUntil = os.clock() + cfg.PostKillGraceSec
 				state.NoBossSince = 0
 				state.MidWaitScanned = false
+				state.PreHopScanned = false
 				if state.LastBossPos and BossController.CheckIsOverWater(state.LastBossPos, character) then
 					state.SafeSeaHoverPos = Vector3.new(state.LastBossPos.X, math.max(state.LastBossPos.Y + 24, 48), state.LastBossPos.Z)
 				else
@@ -3954,9 +4600,12 @@ function BossController.Step(nav, dt, character, root)
 		local now = os.clock()
 		state.NoBossSince = 0
 		state.MidWaitScanned = false
+		state.PreHopScanned = false
+		state.HoldZeroSince = 0
 		state.CurrentTarget = chosen.Model
 		state.CurrentTargetName = chosen.Model.Name
 		state.CurrentTargetRoot = chosen.Root
+		state.CurrentTargetWasInWorkspace = (chosen.InWorkspace == true)
 		state.LastBossPos = chosen.Pos
 		state.SafeSeaHoverPos = nil
 
@@ -4046,6 +4695,7 @@ function BossController.Step(nav, dt, character, root)
 		state.CurrentTarget = nil
 		state.CurrentTargetName = BOSS_WAIT_TEXT
 		state.CurrentTargetRoot = nil
+		state.CurrentTargetWasInWorkspace = false
 		nav.State.Distance = 0
 		nav.State.CandidateCount = 0
 
@@ -4088,9 +4738,64 @@ function BossController.Step(nav, dt, character, root)
 				state.Status = "HOP RETRY (" .. tostring(remainRetry) .. "s)"
 				return
 			end
+
+			local holdMin = tonumber(cfg.HoldSoonMinutes) or 0
+			if holdMin > 0 then
+				local holdSec = holdMin * 60
+				local tInfo = BossController.ReadBossTimers(false)
+				local bestPosSec, bestPosTag, bestPosText = nil, nil, nil
+				local zeroTag = nil
+
+				if type(tInfo.SeaSec) == "number" and tInfo.SeaSec > 0 and tInfo.SeaSec <= holdSec then
+					bestPosSec = tInfo.SeaSec
+					bestPosTag = "Sea"
+					bestPosText = tInfo.SeaText
+				elseif tInfo.SeaIsSpawned then
+					zeroTag = "Sea"
+				end
+				if type(tInfo.EventSec) == "number" and tInfo.EventSec > 0 and tInfo.EventSec <= holdSec then
+					if not bestPosSec or tInfo.EventSec < bestPosSec then
+						bestPosSec = tInfo.EventSec
+						bestPosTag = "Evt"
+						bestPosText = tInfo.EventText
+					end
+				elseif tInfo.EventIsSpawned and not zeroTag then
+					zeroTag = "Evt"
+				end
+
+				if bestPosSec then
+					state.NoBossSince = 0
+					state.MidWaitScanned = false
+					state.PreHopScanned = false
+					state.HoldZeroSince = 0
+					state.Status = string.format("HOLD SV (%s %s)", bestPosTag, bestPosText)
+					return
+				elseif zeroTag then
+					if (state.HoldZeroSince or 0) == 0 then
+						state.HoldZeroSince = now
+					end
+					if (now - state.HoldZeroSince) < 20 then
+						state.NoBossSince = 0
+						state.MidWaitScanned = false
+						state.PreHopScanned = false
+						state.Status = string.format("HOLD SV (%s SPAWN)", zeroTag)
+						return
+					end
+				else
+					state.HoldZeroSince = 0
+				end
+			else
+				state.HoldZeroSince = 0
+			end
+
 			if state.NoBossSince == 0 then
+				local initRecheck = BossController.ScanBosses(nav, root, true)
+				if #initRecheck > 0 then
+					return
+				end
 				state.NoBossSince = now
 				state.MidWaitScanned = false
+				state.PreHopScanned = false
 			end
 			local elapsed = now - state.NoBossSince
 			if not state.MidWaitScanned and elapsed >= (cfg.HopWaitSec * 0.5) then
@@ -4102,6 +4807,14 @@ function BossController.Step(nav, dt, character, root)
 				end
 			end
 			if elapsed >= cfg.HopWaitSec then
+				if not state.PreHopScanned then
+					state.PreHopScanned = true
+					local finalRecheck = BossController.ScanBosses(nav, root, true)
+					if #finalRecheck > 0 then
+						state.NoBossSince = 0
+						return
+					end
+				end
 				BossController.TriggerServerHop(nav)
 			else
 				local remain = math.max(1, math.ceil(cfg.HopWaitSec - elapsed))
@@ -4155,7 +4868,11 @@ local function isProtectedKenLighting(inst)
 		return false
 	end
 	local low = string.lower(inst.Name)
-	return low == "ken" or string.sub(low, 1, 3) == "ken" or string.find(low, "observ", 1, true) ~= nil
+	return low == "ken"
+		or string.sub(low, 1, 3) == "ken"
+		or string.find(low, "observ", 1, true) ~= nil
+		or string.find(low, "instinct", 1, true) ~= nil
+		or string.find(low, "vision", 1, true) ~= nil
 end
 
 function FastModeController.ApplyToInstance(inst)
@@ -4174,7 +4891,7 @@ function FastModeController.ApplyToInstance(inst)
 		or inst:IsA("SurfaceLight")
 		or inst:IsA("Highlight")
 	then
-		if isProtectedHakiVisual(inst) then
+		if isProtectedHakiVisual(inst) or (inst:IsA("Highlight") and StatusSync.AutoKenEnabled) then
 			return
 		end
 		if inst.Enabled then
@@ -4197,7 +4914,7 @@ function FastModeController.ApplyToInstance(inst)
 	end
 
 	if inst:IsA("PostEffect") or inst:IsA("Clouds") then
-		if isProtectedKenLighting(inst) then
+		if isProtectedKenLighting(inst) or inst == StatusSync.KenTrackedEffect then
 			return
 		end
 		if inst.Enabled then
@@ -4493,7 +5210,7 @@ function SettingsManager.Save(nav)
 	end
 
 	local payload = {
-		Version = 548,
+		Version = 553,
 		RaidDifficulty = RaidController.Config.Difficulty,
 		RaidSafeMode = RaidController.Config.SafeLeechMode == true,
 		RaidSafeHeight = RaidController.Config.SafeHeight,
@@ -4501,6 +5218,7 @@ function SettingsManager.Save(nav)
 		RaidArenaMinY = RaidController.Config.ArenaMinY,
 		BossSelected = bossSel,
 		BossAutoHop = BossController.Config.AutoServerHop == true,
+		BossHoldSoonMin = BossController.Config.HoldSoonMinutes,
 		CycleAbilities = nav.Config.CycleAbilities == true,
 		WeaponMode = ActionDispatcher.Config.WeaponMode,
 		FastCooldown = ActionDispatcher.Config.FastCooldown,
@@ -4565,6 +5283,9 @@ function SettingsManager.Load(nav)
 		end
 		if type(data.BossAutoHop) == "boolean" then
 			BossController.Config.AutoServerHop = data.BossAutoHop
+		end
+		if type(data.BossHoldSoonMin) == "number" then
+			BossController.Config.HoldSoonMinutes = roundDec(math.clamp(data.BossHoldSoonMin, 0, 20), 0)
 		end
 
 		if type(data.CycleAbilities) == "boolean" then
@@ -4918,7 +5639,8 @@ local SEA3_MOB_COORDS = {
 	["windclaw"] = Vector3.new(703, 749, -17526),
 	["wilderness gorilla"] = Vector3.new(4785, 46, 10104),
 	["jungle ape"] = Vector3.new(5527, 46, 9760),
-	["cyborg gorilla"] = Vector3.new(5150, 46, 9760),
+	["cyborg gorilla"] = Vector3.new(5877, 46, 9377),
+	["ocean gladiator"] = Vector3.new(-116, 45, -9150),
 	["ripcurrent raider"] = Vector3.new(-727, 15, -8676),
 	["gravestorm"] = Vector3.new(1103, 781, -17458),
 	["tidal warrior"] = Vector3.new(-70, 86, -8251),
@@ -4982,10 +5704,11 @@ function NavController:FindStreamedOutMobCFrame(mobName)
 	end
 
 	-- 2. Qut trong ReplicatedStorage.MOB / ReplicatedStorage.Monster (nu game ct qui  xa vo ReplicatedStorage)
-	local rsContainers = {
-		ReplicatedStorage:FindFirstChild("MOB"),
-		ReplicatedStorage:FindFirstChild("Monster"),
-	}
+	local rsContainers = {}
+	for _, rName in ipairs({ "MOB", "Monster" }) do
+		local r = ReplicatedStorage:FindFirstChild(rName)
+		if r then table.insert(rsContainers, r) end
+	end
 	for _, container in ipairs(rsContainers) do
 		if container then
 			for _, obj in ipairs(container:GetChildren()) do
@@ -5054,14 +5777,11 @@ function NavController:FindMobWaitCFrame(mobName, questRec, playerLevel)
 
 	-- 4. Qut cc th mc im Spawn trong workspace
 	if cleanTarget ~= "" then
-		local spawnFolders = {
-			workspace:FindFirstChild("MobSpawn"),
-			workspace:FindFirstChild("MobSpawns"),
-			workspace:FindFirstChild("Spawns"),
-			workspace:FindFirstChild("MonsterSpawn"),
-			workspace:FindFirstChild("MonsterSpawns"),
-			workspace:FindFirstChild("EnemySpawns"),
-		}
+		local spawnFolders = {}
+		for _, sName in ipairs({ "MobSpawn", "MobSpawns", "Spawns", "MonsterSpawn", "MonsterSpawns", "EnemySpawns" }) do
+			local sf = workspace:FindFirstChild(sName)
+			if sf then table.insert(spawnFolders, sf) end
+		end
 		for _, folder in ipairs(spawnFolders) do
 			if folder then
 				for _, obj in ipairs(folder:GetChildren()) do
@@ -5299,6 +6019,9 @@ function NavController:SetAutoBoss(value)
 		BossController.State.SafeSeaHoverPos = nil
 		BossController.State.NoBossSince = 0
 		BossController.State.MidWaitScanned = false
+		BossController.State.PreHopScanned = false
+		BossController.State.HoldZeroSince = 0
+		BossController.State.CurrentTargetWasInWorkspace = false
 		BossController.State.Hopping = false
 		BossController.State.NextHopRetryAt = 0
 	else
@@ -5309,6 +6032,9 @@ function NavController:SetAutoBoss(value)
 		BossController.State.SafeSeaHoverPos = nil
 		BossController.State.NoBossSince = 0
 		BossController.State.MidWaitScanned = false
+		BossController.State.PreHopScanned = false
+		BossController.State.HoldZeroSince = 0
+		BossController.State.CurrentTargetWasInWorkspace = false
 		BossController.State.Hopping = false
 		BossController.ClearHopResume()
 		ActionDispatcher.ClearAimLock()
@@ -5350,17 +6076,6 @@ function NavController:SetAutoRaid(value)
 		RaidController.State.HitCurrentTarget = false
 		RaidController.State.LobbyCooldownUntil = 0
 		RaidController.State.ForcePortalUntil = 0
-		RaidController.State.ArenaEnteredAt = 0
-		RaidController.State.OutOfArenaSince = 0
-		RaidController.State.PendingExitAt = 0
-		RaidController.State.ExitPrepared = false
-		RaidController.State.ExitingRaid = false
-		RaidController.State.ExitAttempts = 0
-		RaidController.State.NextExitTpAt = 0
-		RaidController.State.ExitGiveUp = false
-		RaidController.State.ExitHoldCFrame = nil
-		RaidController.State.ExitConfirmedSince = 0
-		RaidController.State.NextPortalNudgeAt = 0
 		RaidController.State.NextTpAt = 0
 		RaidController.State.NextVoteAt = 0
 		RaidController.State.Voting = false
@@ -5376,22 +6091,10 @@ function NavController:SetAutoRaid(value)
 		RaidController.State.CurrentTarget = nil
 		RaidController.State.HitCurrentTarget = false
 		RaidController.State.ForcePortalUntil = 0
-		RaidController.State.ArenaEnteredAt = 0
-		RaidController.State.OutOfArenaSince = 0
-		RaidController.State.PendingExitAt = 0
-		RaidController.State.ExitPrepared = false
-		RaidController.State.ExitingRaid = false
-		RaidController.State.ExitAttempts = 0
-		RaidController.State.NextExitTpAt = 0
-		RaidController.State.ExitGiveUp = false
-		RaidController.State.ExitHoldCFrame = nil
-		RaidController.State.ExitConfirmedSince = 0
-		RaidController.State.NextPortalNudgeAt = 0
 		RaidController.State.NextVoteAt = 0
 		RaidController.State.Voting = false
 		RaidController.State.VoteCount = 0
 		RaidController.State.NextTpAt = 0
-		RaidController.DestroyPortalSafetyPad()
 		ActionDispatcher.ClearAimLock()
 		TeleportManager.Cancel()
 		HitboxExpander.RestoreAll()
@@ -5491,6 +6194,9 @@ function NavController:UpdateStatus()
 	local isLocked = act.SkillBusy or (now < act.AimLockUntil) or (now < act.LockTargetUntil)
 	local lockTag = isLocked and " [AIM-LOCK]" or ""
 
+	local busoTxt = StatusSync.GetBusoStatusText(self.LocalPlayer, self.Config)
+	local kenTxt = StatusSync.GetKenStatusText(self.LocalPlayer, self.Config)
+
 	if RaidController.Config.Enabled then
 		local rState = RaidController.State
 		label.Text = string.format(
@@ -5508,7 +6214,9 @@ function NavController:UpdateStatus()
 			act.DetectedWeapon,
 			act.LastAction,
 			act.M1InFlight,
-			act.SkillInFlight
+			act.SkillInFlight,
+			busoTxt,
+			kenTxt
 		)
 		return
 	end
@@ -5516,6 +6224,8 @@ function NavController:UpdateStatus()
 	if BossController.State.RefreshPickerFn then
 		BossController.State.RefreshPickerFn()
 	end
+
+	local tInfo = BossController.ReadBossTimers(false)
 
 	if BossController.Config.Enabled then
 		local bState = BossController.State
@@ -5527,11 +6237,16 @@ function NavController:UpdateStatus()
 			bState.CurrentTargetName,
 			state.Distance,
 			bState.LiveCount,
+			tInfo.SeaText,
+			tInfo.EventText,
+			tInfo.RegionTag,
 			act.DetectedPrefix,
 			act.DetectedWeapon,
 			act.LastAction,
 			act.M1InFlight,
-			act.SkillInFlight
+			act.SkillInFlight,
+			busoTxt,
+			kenTxt
 		)
 		return
 	end
@@ -5540,7 +6255,7 @@ function NavController:UpdateStatus()
 	local stageText = TeleportManager.State.Active and ("TP -> " .. TeleportManager.State.Label) or QuestManager.State.Stage
 	local qName = QuestManager.State.TargetMobName or (QuestManager.State.CurrentQuest and QuestManager.State.CurrentQuest.QuestName) or "-"
 	label.Text = string.format(
-		"Stage: %s%s | Target: %s (%.1f)\nWant: %s (Lv.%d) | Mobs: %d (#%d)\n[%s] %s | %s (M1:%d Sk:%d)",
+		"Stage: %s%s | Target: %s (%.1f)\nWant: %s (Lv.%d) | Mobs: %d (#%d)\nBoss Timer: Sea %s | Evt %s%s\n[%s] %s | %s (M1:%d Sk:%d)\nHaki: Buso %s | Ken: %s",
 		stageText,
 		lockTag,
 		targetName,
@@ -5549,11 +6264,16 @@ function NavController:UpdateStatus()
 		QuestManager.State.LastKnownLevel,
 		state.CandidateCount,
 		state.HopIndex,
+		tInfo.SeaText,
+		tInfo.EventText,
+		tInfo.RegionTag,
 		act.DetectedPrefix,
 		act.DetectedWeapon,
 		act.LastAction,
 		act.M1InFlight,
-		act.SkillInFlight
+		act.SkillInFlight,
+		busoTxt,
+		kenTxt
 	)
 end
 
@@ -5921,7 +6641,7 @@ function NavController:BuildUI()
 		Size = UDim2.new(1, -85, 1, 0),
 		Position = UDim2.fromOffset(10, 0),
 		BackgroundTransparency = 1,
-		Text = "ZAIBEOCUTO x TRAIANIMEIRL v5.48",
+		Text = "ZAIBEOCUTO x TRAIANIMEIRL v5.53",
 		TextColor3 = Color3.fromRGB(235, 180, 50),
 		TextSize = 12,
 		TextTruncate = Enum.TextTruncate.AtEnd,
@@ -5939,7 +6659,7 @@ function NavController:BuildUI()
 
 	state.StatusLabel = self.UI.New("TextLabel", {
 		Name = "Status",
-		Size = UDim2.new(1, -16, 0, 58),
+		Size = UDim2.new(1, -16, 0, 86),
 		Position = UDim2.fromOffset(8, 40),
 		BackgroundColor3 = Color3.fromRGB(12, 12, 16),
 		BorderSizePixel = 0,
@@ -5960,8 +6680,8 @@ function NavController:BuildUI()
 
 	local content = self.UI.New("ScrollingFrame", {
 		Name = "Content",
-		Size = UDim2.new(1, 0, 1, -102),
-		Position = UDim2.fromOffset(0, 102),
+		Size = UDim2.new(1, 0, 1, -130),
+		Position = UDim2.fromOffset(0, 130),
 		BackgroundTransparency = 1,
 		BorderSizePixel = 0,
 		ScrollBarThickness = 3,
@@ -6122,6 +6842,14 @@ function NavController:BuildUI()
 		if not bossPickerOpen then
 			return
 		end
+		if not BossController.Config.Enabled then
+			local now = os.clock()
+			if (now - (BossController.State.LastPickerAutoScan or -10)) >= 1.5 then
+				BossController.State.LastPickerAutoScan = now
+				local _, root = self:GetCharacterRoot()
+				BossController.ScanBosses(self, root, true)
+			end
+		end
 		for _, entry in ipairs(bossRowBtns) do
 			local on = BossController.Config.Selected[entry.Name] == true
 			local live = BossController.State.LiveMap[entry.Name] == true
@@ -6178,6 +6906,8 @@ function NavController:BuildUI()
 			BossController.Config.AutoServerHop = v
 			BossController.State.NoBossSince = 0
 			BossController.State.MidWaitScanned = false
+			BossController.State.PreHopScanned = false
+			BossController.State.HoldZeroSince = 0
 			BossController.State.NextHopRetryAt = 0
 			if not v then
 				BossController.State.Hopping = false
@@ -6186,17 +6916,18 @@ function NavController:BuildUI()
 		end,
 		Color3.fromRGB(185, 110, 30)
 	)
+	self:AddStepper(content, _vn("Gi~E1~BB~AF SV n~E1~BA~BFu Boss s~E1~BA~AFp ra (ph~C3~BAt)"), 11, "HoldSoonMinutes", 1, 0, 20, 0, BossController.Config)
 
 	-- KHU VUC AUTO QUEST & FARM (Sieu gon - Tich hop ngam Fast M1 + Hitbox + Keo Aggro)
-	self:AddToggle(content, "AUTO QUEST + FARM", 11, "AutoQuestFarm",
+	self:AddToggle(content, "AUTO QUEST + FARM", 12, "AutoQuestFarm",
 		function() return self.Config.AutoQuestFarm end,
 		function(v) self:SetAutoQuestFarm(v) end
 	)
-	self:AddToggle(content, "Auto Farm (Top Hover)", 12, "Enabled",
+	self:AddToggle(content, "Auto Farm (Top Hover)", 13, "Enabled",
 		function() return self.Config.Enabled end,
 		function(v) self:SetEnabled(v) end
 	)
-	self:AddToggle(content, "Auto Skill (Z/X/C/V)", 13, "CycleAbilities",
+	self:AddToggle(content, "Auto Skill (Z/X/C/V)", 14, "CycleAbilities",
 		function() return self.Config.CycleAbilities end,
 		function(v) self.Config.CycleAbilities = v end
 	)
@@ -6207,7 +6938,7 @@ function NavController:BuildUI()
 		Color3.fromRGB(55, 65, 95),
 		content
 	)
-	weaponModeBtn.LayoutOrder = 14
+	weaponModeBtn.LayoutOrder = 15
 	self.State.RefreshFns.WeaponMode = function()
 		weaponModeBtn.Text = _vn("V~C5~A9 kh~C3~AD: ") .. self.WeaponModeLabels[ActionDispatcher.Config.WeaponMode]
 	end
@@ -6221,11 +6952,11 @@ function NavController:BuildUI()
 		SettingsManager.Save(self)
 	end)
 
-	self:AddStepper(content, _vn("T~E1~BB~91c ~C4~91~E1~BB~99 ~C4~91~C3~A1nh (s)"), 15, "FastCooldown", 0.01, 0.05, 0.25, 2, ActionDispatcher.Config)
-	self:AddStepper(content, _vn("Nh~E1~BB~8Bp ~C4~91~E1~BA~A3o qu~C3~A1i (s)"), 16, "HopInterval", 0.05, 0.05, 2.0, 2)
+	self:AddStepper(content, _vn("T~E1~BB~91c ~C4~91~E1~BB~99 ~C4~91~C3~A1nh (s)"), 16, "FastCooldown", 0.01, 0.05, 0.25, 2, ActionDispatcher.Config)
+	self:AddStepper(content, _vn("Nh~E1~BB~8Bp ~C4~91~E1~BA~A3o qu~C3~A1i (s)"), 17, "HopInterval", 0.05, 0.05, 2.0, 2)
 
 	-- KHU VUC HAKI, STATS & HIEU NANG
-	self:AddToggle(content, "Auto Buso Haki", 17, "AutoAuraA",
+	self:AddToggle(content, "Auto Buso Haki", 18, "AutoAuraA",
 		function() return self.Config.AutoAuraA end,
 		function(v)
 			self.Config.AutoAuraA = v
@@ -6235,23 +6966,24 @@ function NavController:BuildUI()
 			end
 		end
 	)
-	self:AddToggle(content, "Auto Ken Haki", 18, "AutoAuraB",
+	self:AddToggle(content, "Auto Ken Haki", 19, "AutoAuraB",
 		function() return self.Config.AutoAuraB end,
 		function(v)
 			self.Config.AutoAuraB = v
+			StatusSync.AutoKenEnabled = (v == true)
 			StatusSync.ResetAuraLocks("Ken")
 			if v then
 				StatusSync.SyncAurasStep(self.LocalPlayer, self.Config)
 			end
 		end
 	)
-	self:AddToggle(content, "Auto Stats +10", 19, "AutoAllocate",
+	self:AddToggle(content, "Auto Stats +10", 20, "AutoAllocate",
 		function() return self.Config.AutoAllocate end,
 		function(v) self.Config.AutoAllocate = v end
 	)
 
 	local statBtn = self.UI.Button(_vn("Ch~E1~BB~89 s~E1~BB~91 c~E1~BB~99ng: ") .. self.Config.SelectedStat, UDim2.new(1, 0, 0, 34), nil, content)
-	statBtn.LayoutOrder = 20
+	statBtn.LayoutOrder = 21
 	self.State.RefreshFns.SelectedStat = function()
 		statBtn.Text = _vn("Ch~E1~BB~89 s~E1~BB~91 c~E1~BB~99ng: ") .. self.Config.SelectedStat
 	end
@@ -6262,7 +6994,7 @@ function NavController:BuildUI()
 		SettingsManager.Save(self)
 	end)
 
-	self:AddToggle(content, _vn("Fast Mode (Gi~E1~BA~A3m lag / T~E1~BA~AFt hi~E1~BB~87u ~E1~BB~A9ng)"), 21, "FastMode",
+	self:AddToggle(content, _vn("Fast Mode (Gi~E1~BA~A3m lag / T~E1~BA~AFt hi~E1~BB~87u ~E1~BB~A9ng)"), 22, "FastMode",
 		function() return FastModeController.Enabled end,
 		function(v) FastModeController.SetEnabled(v, false) end,
 		Color3.fromRGB(35, 115, 130)
@@ -6587,14 +7319,10 @@ function NavController:OnStepped()
 		return
 	end
 
-	local raidNeedsHover = RaidController.Config.Enabled
-		and RaidController.State.InArena
-		and (not RaidController.State.ExitingRaid or (RaidController.State.ExitGiveUp and RaidController.State.ExitConfirmedSince == 0))
-
 	local needNoclip = self.Config.Enabled
 		or self.Config.AutoQuestFarm
 		or TeleportManager.State.Active
-		or raidNeedsHover
+		or (RaidController.Config.Enabled and RaidController.State.InArena)
 		or (BossController.Config.Enabled and BossController.NeedsHover())
 
 	if not needNoclip then
@@ -6655,7 +7383,6 @@ function NavController:Stop()
 	ActionDispatcher.ClearAimLock()
 	ActionDispatcher.ClearWatchers()
 	StatusSync.Active = false
-	RaidController.DestroyPortalSafetyPad()
 	TeleportManager.Cancel()
 	HitboxExpander.RestoreAll()
 	FastModeController.SetEnabled(false, true)
@@ -6764,6 +7491,7 @@ function NavController:Start()
 	SettingsManager.Load(self)
 	ActionDispatcher.InitMouseAimHook(self.LocalPlayer)
 	ActionDispatcher.BindInventoryWatcher(self.LocalPlayer)
+	StatusSync.AutoKenEnabled = (self.Config.AutoAuraB == true)
 	StatusSync.StartLoops(self.LocalPlayer, self.Config)
 	self:InitAntiAFK()
 	self:BuildUI()
@@ -6799,7 +7527,9 @@ function NavController:Start()
 		ActionDispatcher.ClearAimLock()
 		StatusSync.ResetAuraLocks()
 		if self.Config.AutoAuraA or self.Config.AutoAuraB then
-			task.delay(1.2, function()
+			task.spawn(function()
+				newChar:WaitForChild("HumanoidRootPart", 5)
+				task.wait(1.8)
 				if not self.State.Stopped and self.LocalPlayer.Character == newChar then
 					StatusSync.SyncAurasStep(self.LocalPlayer, self.Config)
 				end
@@ -6809,15 +7539,6 @@ function NavController:Start()
 		if RaidController.Config.Enabled then
 			TeleportManager.Cancel()
 			RaidController.State.LowHpRetreating = false
-			RaidController.State.OutOfArenaSince = 0
-			RaidController.State.PendingExitAt = 0
-			RaidController.State.ExitPrepared = false
-			RaidController.State.ExitingRaid = false
-			RaidController.State.ExitAttempts = 0
-			RaidController.State.ExitGiveUp = false
-			RaidController.State.ExitHoldCFrame = nil
-			RaidController.State.ExitConfirmedSince = 0
-			RaidController.State.NextPortalNudgeAt = 0
 			RaidController.State.LastArenaAnchor = nil
 			RaidController.State.CurrentTarget = nil
 			RaidController.State.HitCurrentTarget = false
